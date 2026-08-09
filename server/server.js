@@ -31,9 +31,13 @@ io.on('connection', (socket) => {
     console.log(`[+] Client connected: ${socket.id}`);
 
     // Create a new room (Host Laptop or Host Android)
-    socket.on('create-room', ({ deviceType, deviceName }, callback) => {
-        const roomId = generateRoomId();
-        
+    socket.on('create-room', ({ deviceType, deviceName, roomId: requestedId }, callback) => {
+        // Host apna permanent device ID (6-digit) bhej sakta hai taaki code hamesha
+        // ek jaisa rahe (unattended access). Warna naya random code banega.
+        const roomId = (requestedId && /^\d{6}$/.test(String(requestedId)))
+            ? String(requestedId)
+            : generateRoomId();
+
         rooms.set(roomId, {
             hostSocketId: socket.id,
             deviceType: deviceType || 'Laptop',

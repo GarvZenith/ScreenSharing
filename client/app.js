@@ -340,10 +340,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // VIEWER MODE: CONNECT TO REMOTE ROOM
     // =========================================================================
-    connectViewerBtn.addEventListener('click', () => {
-        const roomCode = roomCodeInput.value.trim();
-
-        if (!roomCode || roomCode.length !== 6) {
+    function connectToRoom(code) {
+        code = (code || '').trim();
+        if (!/^\d{6}$/.test(code)) {
             showError('Please enter a valid 6-digit Room Code.');
             return;
         }
@@ -352,22 +351,56 @@ document.addEventListener('DOMContentLoaded', () => {
         connectViewerBtn.disabled = true;
         connectViewerBtn.textContent = 'Connecting...';
 
-        socket.emit('join-room', { roomId: roomCode, deviceType: getDeviceOS() }, (response) => {
+        socket.emit('join-room', { roomId: code, deviceType: getDeviceOS() }, (response) => {
             connectViewerBtn.disabled = false;
             connectViewerBtn.textContent = 'Connect & Remote Access';
 
-            if (response.success) {
+            if (response && response.success) {
                 currentRoomId = response.roomId;
-                console.log(`[Viewer] Joined room ${currentRoomId} successfully.`);
-                
+                saveDevice(response.roomId, response.hostDeviceName || 'Device');
                 dashboardView.classList.add('hidden');
                 streamView.classList.remove('hidden');
                 updateStatus(`Connected to Remote Screen (${currentRoomId})`, 'connected');
             } else {
-                showError(response.error || 'Failed to join room.');
+                showError((response && response.error) || 'Failed to join room.');
             }
         });
-    });
+    }
+
+    connectViewerBtn.addEventListener('click', () => connectToRoom(roomCodeInput.value));
+
+    // --- Saved devices (permanent IDs) -> 1-click reconnect ---
+    function loadSavedDevices() {
+        try { return JSON.parse(localStorage.getItem('streamlink_devices') || '[]'); } catch (e) { return []; }
+    }
+    function saveDevice(id, name) {
+        let list = loadSavedDevices().filter((d) => d.id !== id);
+        list.unshift({ id, name: name || 'Device', ts: Date.now() });
+        list = list.slice(0, 6);
+        try { localStorage.setItem('streamlink_devices', JSON.stringify(list)); } catch (e) {}
+        renderSavedDevices();
+    }
+    function renderSavedDevices() {
+        const wrap = document.getElementById('savedDevices');
+        if (!wrap) return;
+        const list = loadSavedDevices();
+        if (!list.length) { wrap.innerHTML = ''; return; }
+        wrap.innerHTML = '<div class="saved-title">Saved devices — 1-click reconnect</div>';
+        list.forEach((d) => {
+            const chip = document.createElement('button');
+            chip.className = 'saved-chip';
+            chip.type = 'button';
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = d.name;
+            const idSmall = document.createElement('small');
+            idSmall.textContent = d.id;
+            chip.appendChild(nameSpan);
+            chip.appendChild(idSmall);
+            chip.addEventListener('click', () => { roomCodeInput.value = d.id; connectToRoom(d.id); });
+            wrap.appendChild(chip);
+        });
+    }
+    renderSavedDevices();
 
     // =========================================================================
     // WEBRTC PEER CONNECTION PIPELINE

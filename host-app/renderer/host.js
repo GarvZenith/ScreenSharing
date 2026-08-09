@@ -32,6 +32,7 @@ let socket = null;
 let peerConnection = null;
 let localStream = null;
 let roomId = null;
+let deviceId = null; // permanent 6-digit ID -> code hamesha same rehta hai
 
 function setStatus(text, state) {
     statusEl.textContent = text;
@@ -71,6 +72,8 @@ function createPeerConnection(targetId) {
 }
 
 async function start() {
+    deviceId = await ipcRenderer.invoke('get-device-id'); // permanent code
+
     try {
         localStream = await captureScreen();
     } catch (err) {
@@ -86,9 +89,11 @@ async function start() {
         reconnectionDelay: 1500
     });
 
+    // 'connect' reconnect par bhi chalta hai -> same deviceId se dobara register hota
+    // hai, isliye code hamesha same rehta hai (network drop ke baad bhi).
     socket.on('connect', () => {
         setStatus('Server connected', 'ok');
-        socket.emit('create-room', { deviceType: 'Windows Host', deviceName: 'Student PC' }, (res) => {
+        socket.emit('create-room', { deviceType: 'Windows Host', deviceName: 'Student PC', roomId: deviceId }, (res) => {
             if (res && res.success) {
                 roomId = res.roomId;
                 showCode(roomId);

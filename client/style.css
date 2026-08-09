@@ -684,6 +684,46 @@ body, html {
     color: #000;
 }
 
+/* SAVED DEVICES (1-click reconnect) */
+.saved-devices {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.saved-title {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+}
+
+.saved-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-glass);
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: var(--text-main);
+    cursor: pointer;
+    font-size: 0.9rem;
+    transition: var(--transition-fast);
+}
+
+.saved-chip:hover {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: var(--accent-blue);
+}
+
+.saved-chip small {
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+}
+
 .toolbar-drag-handle {
     color: var(--text-dim);
     font-family: var(--font-mono);
