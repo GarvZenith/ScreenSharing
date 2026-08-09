@@ -128,6 +128,19 @@ async function start() {
             }
         } catch (e) {}
 
+        // Audio ko HIGH-QUALITY (music) rakho: voice-processing (noise/echo/AGC) band ho
+        // jaye jo media ki quality bigaadta tha, aur zyada bitrate se saaf sunai de.
+        localStream.getAudioTracks().forEach((t) => { t.contentHint = 'music'; });
+        try {
+            const as = peerConnection.getSenders().find((s) => s.track && s.track.kind === 'audio');
+            if (as) {
+                const ap = as.getParameters();
+                if (!ap.encodings || !ap.encodings.length) ap.encodings = [{}];
+                ap.encodings[0].maxBitrate = 256000;
+                await as.setParameters(ap);
+            }
+        } catch (e) {}
+
         // Direct P2P channel for remote input (low latency, no cloud round-trip)
         const inputChannel = peerConnection.createDataChannel('remote-input', { ordered: true });
         inputChannel.onmessage = (ev) => {

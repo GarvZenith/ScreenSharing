@@ -695,15 +695,36 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // TOOLBAR CONTROL HANDLERS
     // =========================================================================
+    // Viewer ke apne audio controls (host se independent):
+    //  - Speaker button = viewer-side mute/unmute
+    //  - Volume slider  = viewer-side volume (host ke volume ko affect nahi karta)
+    const volSlider = document.getElementById('volSlider');
+    const volValue = document.getElementById('volValue');
+    function applyViewerVolume() {
+        if (!remoteVideo) return;
+        const pct = volSlider ? parseInt(volSlider.value, 10) : 100;
+        remoteVideo.volume = pct / 100;
+        if (volValue) volValue.textContent = String(pct);
+    }
     toggleAudioBtn.addEventListener('click', () => {
         if (!remoteVideo) return;
         remoteVideo.muted = !remoteVideo.muted;
         toggleAudioBtn.classList.toggle('active', !remoteVideo.muted);
         if (!remoteVideo.muted) {
-            remoteVideo.volume = 1;
+            applyViewerVolume();
             remoteVideo.play().catch(() => {}); // click gesture -> audio pakka chale
         }
     });
+    if (volSlider) {
+        volSlider.addEventListener('input', () => {
+            applyViewerVolume();
+            if (remoteVideo && parseInt(volSlider.value, 10) > 0 && remoteVideo.muted) {
+                remoteVideo.muted = false;
+                toggleAudioBtn.classList.add('active');
+                remoteVideo.play().catch(() => {});
+            }
+        });
+    }
 
     toggleFullscreenBtn.addEventListener('click', () => {
         if (!document.fullscreenElement) {
