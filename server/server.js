@@ -175,10 +175,17 @@ const RELAY_ONLY = process.env.RELAY_ONLY === '1';
             const room = rooms.get(socket.roomId);
 
             if (socket.isHost) {
-                // Host left, notify viewers
-                io.to(socket.roomId).emit('host-disconnected');
-                rooms.delete(socket.roomId);
-                console.log(`[Room Closed] Host left Room ${socket.roomId}`);
+                // Room sirf tab delete karo jab yehi socket ABHI BHI is room ka host ho.
+                // Warna: host reconnect karke same code dobara register karta hai (naya
+                // socket), aur purane dead socket ka late disconnect us naye room ko
+                // galti se delete kar deta tha -> "Room not found". Ye guard usko rokta hai.
+                if (room.hostSocketId === socket.id) {
+                    io.to(socket.roomId).emit('host-disconnected');
+                    rooms.delete(socket.roomId);
+                    console.log(`[Room Closed] Host left Room ${socket.roomId}`);
+                } else {
+                    console.log(`[Stale disconnect ignored] Room ${socket.roomId} ab naye host ke paas hai`);
+                }
             } else {
                 // Viewer left
                 room.viewers.delete(socket.id);

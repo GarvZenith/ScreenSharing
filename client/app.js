@@ -340,7 +340,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // VIEWER MODE: CONNECT TO REMOTE ROOM
     // =========================================================================
-    function connectToRoom(code) {
+    function connectToRoom(code, attempt = 0) {
         code = (code || '').trim();
         if (!/^\d{6}$/.test(code)) {
             showError('Please enter a valid 6-digit Room Code.');
@@ -349,21 +349,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
         isHost = false;
         connectViewerBtn.disabled = true;
-        connectViewerBtn.textContent = 'Connecting...';
+        connectViewerBtn.textContent = attempt > 0 ? 'Retrying...' : 'Connecting...';
 
         socket.emit('join-room', { roomId: code, deviceType: getDeviceOS() }, (response) => {
-            connectViewerBtn.disabled = false;
-            connectViewerBtn.textContent = 'Connect & Remote Access';
-
             if (response && response.success) {
+                connectViewerBtn.disabled = false;
+                connectViewerBtn.textContent = 'Connect & Remote Access';
                 currentRoomId = response.roomId;
                 saveDevice(response.roomId, response.hostDeviceName || 'Device');
                 dashboardView.classList.add('hidden');
                 streamView.classList.remove('hidden');
                 updateStatus(`Connected to Remote Screen (${currentRoomId})`, 'connected');
-            } else {
-                showError((response && response.error) || 'Failed to join room.');
+                return;
             }
+            // Server abhi jaag raha ho / host re-register kar raha ho -> thoda retry
+            if (attempt < 3) {
+                setTimeout(() => connectToRoom(code, attempt + 1), 2500);
+                return;
+            }
+            connectViewerBtn.disabled = false;
+            connectViewerBtn.textContent = 'Connect & Remote Access';
+            showError((response && response.error) || 'Failed to join room.');
         });
     }
 
