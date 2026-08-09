@@ -103,6 +103,7 @@ async function start() {
     // A viewer (teacher) joined: we are the offerer
     socket.on('viewer-connected', async ({ viewerId }) => {
         setStatus('Teacher joining…');
+        ipcRenderer.send('cursor-hide'); // host ka cursor hide -> viewer sirf apna cursor dekhe
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 
@@ -134,7 +135,10 @@ async function start() {
         ipcRenderer.send('inject', eventData);
     });
 
-    socket.on('viewer-disconnected', () => setStatus('Teacher left — waiting again', 'ok'));
+    socket.on('viewer-disconnected', () => {
+        ipcRenderer.send('cursor-show'); // teacher gaya -> host ka cursor wapas laao
+        setStatus('Teacher left — waiting again', 'ok');
+    });
 }
 
 start();

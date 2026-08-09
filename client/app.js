@@ -560,19 +560,32 @@ document.addEventListener('DOMContentLoaded', () => {
         sendInputEvent('touchend', {});
     });
 
-    // Keyboard Keypress Event Tracking
+    // Keyboard: sirf FULLSCREEN me host ko bhejo. Fullscreen ke bahar keyboard local
+    // laptop ko control karega. Fullscreen me Keyboard Lock ki wajah se Alt+Tab, Win
+    // jaise system shortcuts bhi capture hoke host par jaayenge.
     window.addEventListener('keydown', (e) => {
-        if (isHost || streamView.classList.contains('hidden')) return;
-
-        // Ignore browser hotkeys if not inside stream view
-        if (['F11', 'F12'].includes(e.key)) return;
-        
+        if (isHost || !document.fullscreenElement) return;
+        e.preventDefault();
         sendInputEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey });
     });
 
     window.addEventListener('keyup', (e) => {
-        if (isHost || streamView.classList.contains('hidden')) return;
+        if (isHost || !document.fullscreenElement) return;
+        e.preventDefault();
         sendInputEvent('keyup', { key: e.key, code: e.code });
+    });
+
+    // Fullscreen me system keys (Alt+Tab, Win, etc.) ko browser ke andar lock karo,
+    // fullscreen chhodte hi wapas local ke liye release.
+    document.addEventListener('fullscreenchange', async () => {
+        const fs = !!document.fullscreenElement;
+        try {
+            if (fs && navigator.keyboard && navigator.keyboard.lock) {
+                await navigator.keyboard.lock();
+            } else if (!fs && navigator.keyboard && navigator.keyboard.unlock) {
+                navigator.keyboard.unlock();
+            }
+        } catch (err) {}
     });
 
     // Handle Received Remote Input on Host Device
@@ -614,6 +627,16 @@ document.addEventListener('DOMContentLoaded', () => {
         showError(isTouchMode ? 'Android Touch Mode Enabled' : 'Mouse Precision Mode Enabled');
     });
 
+    // Toolbar show/hide toggle (top center arrow) — auto-hide nahi hota, sirf click se
+    const toolbarToggle = document.getElementById('toolbarToggle');
+    const streamToolbar = document.getElementById('streamToolbar');
+    if (toolbarToggle && streamToolbar) {
+        toolbarToggle.addEventListener('click', () => {
+            streamToolbar.classList.toggle('collapsed');
+            toolbarToggle.classList.toggle('open', !streamToolbar.classList.contains('collapsed'));
+        });
+    }
+
     disconnectStreamBtn.addEventListener('click', () => {
         resetToDashboard();
     });
@@ -638,6 +661,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (/Linux/i.test(ua)) return 'Linux Laptop';
         return 'Remote Device';
     }
+
+    // Viewer apna cursor NORMAL arrow me dekhe (canvas by default 'crosshair' dikhata
+    // hai). Host ka apna cursor host-side hide ho jata hai, isliye screen par sirf
+    // yehi ek normal cursor dikhega.
+    if (interactionCanvas) interactionCanvas.style.cursor = 'default';
+    if (streamContainer) streamContainer.style.cursor = 'default';
 
     // Initialize Socket Connection on Load
     initSocket();

@@ -603,7 +603,7 @@ body, html {
 /* STREAM FLOATING TOOLBAR */
 .stream-toolbar {
     position: absolute;
-    top: 20px;
+    top: 44px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 50;
@@ -616,8 +616,39 @@ body, html {
     padding: 0.6rem 1.25rem;
     border-radius: var(--radius-full);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-    transition: opacity var(--transition-fast);
+    transition: opacity var(--transition-fast), transform var(--transition-fast);
 }
+
+.stream-toolbar.collapsed {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%) translateY(-90px);
+}
+
+.toolbar-toggle {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
+    width: 48px;
+    height: 24px;
+    border: 1px solid var(--border-glass);
+    border-top: none;
+    border-radius: 0 0 12px 12px;
+    background: rgba(12, 18, 34, 0.85);
+    backdrop-filter: blur(20px);
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: var(--transition-fast);
+}
+
+.toolbar-toggle:hover { color: var(--text-main); }
+.toolbar-toggle svg { transition: transform var(--transition-fast); }
+.toolbar-toggle.open svg { transform: rotate(180deg); }
 
 .toolbar-drag-handle {
     color: var(--text-dim);

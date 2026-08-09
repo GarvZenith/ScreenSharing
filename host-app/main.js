@@ -31,6 +31,12 @@ ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
 });
 
+// Hide the host's own OS cursor while a viewer is controlling, so the teacher
+// sees only their own cursor. Always restored on disconnect / quit / reboot.
+ipcMain.on('cursor-hide', () => osInput.hideCursor());
+ipcMain.on('cursor-show', () => osInput.showCursor());
+app.on('before-quit', () => osInput.showCursor());
+
 app.whenReady().then(() => {
     // Auto-pick the primary screen (no picker dialog). This lets the renderer
     // use getDisplayMedia() so we can request cursor:'never' too.
