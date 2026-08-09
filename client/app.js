@@ -400,6 +400,10 @@ document.addEventListener('DOMContentLoaded', () => {
             console.log('[WebRTC] Remote track received:', event.track.kind);
             if (remoteVideo.srcObject !== event.streams[0]) {
                 remoteVideo.srcObject = event.streams[0];
+                remoteVideo.muted = false;          // host ka audio suno
+                remoteVideo.volume = 1;
+                remoteVideo.play().catch(() => {});  // autoplay block ho to speaker button se on karo
+                if (toggleAudioBtn) toggleAudioBtn.classList.add('active');
             }
         };
 
@@ -653,6 +657,35 @@ document.addEventListener('DOMContentLoaded', () => {
             streamToolbar.classList.toggle('collapsed');
             toolbarToggle.classList.toggle('open', !streamToolbar.classList.contains('collapsed'));
         });
+    }
+
+    // Special keys menu (keyboard button) — host ko useful shortcuts bhejta hai
+    const keyComboMenu = document.getElementById('keyComboMenu');
+    const COMBOS = {
+        win: ['MetaLeft'],
+        alttab: ['AltLeft', 'Tab'],
+        taskmgr: ['ControlLeft', 'ShiftLeft', 'Escape'],
+        altf4: ['AltLeft', 'F4'],
+        esc: ['Escape'],
+        prtsc: ['PrintScreen']
+    };
+    function pressCombo(codes) {
+        codes.forEach((code) => sendInputEvent('keydown', { code, key: code }));
+        [...codes].reverse().forEach((code) => sendInputEvent('keyup', { code, key: code }));
+    }
+    if (sendKeyComboBtn && keyComboMenu) {
+        sendKeyComboBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            keyComboMenu.classList.toggle('hidden');
+        });
+        keyComboMenu.querySelectorAll('button').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const combo = COMBOS[btn.dataset.combo];
+                if (combo) pressCombo(combo);
+                keyComboMenu.classList.add('hidden');
+            });
+        });
+        document.addEventListener('click', () => keyComboMenu.classList.add('hidden'));
     }
 
     disconnectStreamBtn.addEventListener('click', () => {

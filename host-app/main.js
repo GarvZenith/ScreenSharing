@@ -40,7 +40,9 @@ app.whenReady().then(() => {
     // without a chooser prompt on the sister's machine.
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
         desktopCapturer.getSources({ types: ['screen'] })
-            .then((sources) => callback({ video: sources[0] }))
+            // audio: 'loopback' => host ka system audio capture ho, aur host user ko bhi
+            // apne speaker/Bluetooth/wired earphones me sunai deta rahe (mute nahi hota).
+            .then((sources) => callback({ video: sources[0], audio: 'loopback' }))
             .catch(() => callback({}));
     });
     createWindow();

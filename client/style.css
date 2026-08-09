@@ -650,6 +650,40 @@ body, html {
 .toolbar-toggle svg { transition: transform var(--transition-fast); }
 .toolbar-toggle.open svg { transform: rotate(180deg); }
 
+.key-combo-menu {
+    position: absolute;
+    top: 96px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: rgba(12, 18, 34, 0.95);
+    border: 1px solid var(--border-glass);
+    border-radius: 12px;
+    padding: 8px;
+    backdrop-filter: blur(20px);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.key-combo-menu button {
+    background: rgba(255, 255, 255, 0.06);
+    border: none;
+    color: var(--text-main);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.key-combo-menu button:hover {
+    background: var(--accent-blue);
+    color: #000;
+}
+
 .toolbar-drag-handle {
     color: var(--text-dim);
     font-family: var(--font-mono);

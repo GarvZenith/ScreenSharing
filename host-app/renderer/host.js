@@ -49,7 +49,7 @@ async function captureScreen() {
     // aur control karta hai (Chrome Remote Desktop jaisa). Host pe cursor normal rehta hai.
     return navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: 30, cursor: 'always' },
-        audio: false
+        audio: true
     });
 }
 
