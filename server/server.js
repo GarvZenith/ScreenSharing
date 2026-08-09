@@ -1,0 +1,273 @@
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+    cors: {
+        origin: '*',
+        methods: ['GET', 'POST']
+    },
+    pingInterval: 10000,
+    pingTimeout: 50000
+});
+
+const PORT = process.env.PORT || 3000;
+
+// Serve static frontend files from client directory
+app.use(express.static(path.join(__dirname, '../client')));
+
+// Active session storage
+// Key: roomId, Value: { hostSocketId, viewers: Set<socketId>, roomPin, createdAt }
+const rooms = new Map();
+
+function generateRoomId() {
+    return Math.floor(100000 + Math.random() * 900000).toString();
+}
+
+io.on('connection', (socket) => {
+    console.log(`[+] Client connected: ${socket.id}`);
+
+    // Create a new room (Host Laptop or Host Android)
+    socket.on('create-room', ({ deviceType, deviceName }, callback) => {
+        const roomId = generateRoomId();
+        
+        rooms.set(roomId, {
+            hostSocketId: socket.id,
+            deviceType: deviceType || 'Laptop',
+            deviceName: deviceName || 'Device',
+            viewers: new Set(),
+            createdAt: new Date()
+        });
+
+        socket.join(roomId);
+        socket.roomId = roomId;
+        socket.isHost = true;
+
+        console.log(`[Room Created] Room ID: ${roomId} by Host: ${socket.id} (${deviceName})`);
+
+        if (typeof callback === 'function') {
+            callback({ success: true, roomId });
+        }
+    });
+
+    // Join an existing room as a Viewer/Remote Controller
+    socket.on('join-room', ({ roomId, deviceType }, callback) => {
+        const room = rooms.get(roomId);
+
+        if (!room) {
+            if (typeof callback === 'function') {
+                callback({ success: false, error: 'Room ID not found or expired.' });
+            }
+            return;
+        }
+
+        socket.join(roomId);
+        socket.roomId = roomId;
+        socket.isHost = false;
+
+        room.viewers.add(socket.id);
+
+        console.log(`[Viewer Joined] Viewer ${socket.id} joined Room ${roomId}`);
+
+        // Notify Host that a viewer wants to connect
+        io.to(room.hostSocketId).emit('viewer-connected', {
+            viewerId: socket.id,
+            deviceType: deviceType || 'Remote Controller'
+        });
+
+        if (typeof callback === 'function') {
+            callback({ 
+                success: true, 
+                roomId, 
+                hostDeviceType: room.deviceType,
+                hostDeviceName: room.deviceName
+            });
+        }
+    });
+
+    // WebRTC Signaling: Offer
+    socket.on('signal-offer', ({ targetId, offer }) => {
+        io.to(targetId).emit('signal-offer', {
+            senderId: socket.id,
+            offer
+        });
+    });
+
+    // WebRTC Signaling: Answer
+    socket.on('signal-answer', ({ targetId, answer }) => {
+        io.to(targetId).emit('signal-answer', {
+            senderId: socket.id,
+            answer
+        });
+    });
+
+    // WebRTC Signaling: ICE Candidate
+    socket.on('signal-ice', ({ targetId, candidate }) => {
+        io.to(targetId).emit('signal-ice', {
+            senderId: socket.id,
+            candidate
+        });
+    });
+
+const osInput = require('./os-input');
+// Set RELAY_ONLY=1 when the server runs on a machine that is NOT the host
+// (e.g. cloud/relay). Then run desktop-host/agent.js on the actual host.
+const RELAY_ONLY = process.env.RELAY_ONLY === '1';
+
+    // A native host agent registers to receive input events for its room
+    socket.on('agent-register', ({ roomId }) => {
+        if (roomId) {
+            socket.join(roomId);
+            console.log(`[Agent Registered] Native host agent joined Room ${roomId}`);
+        }
+    });
+
+    // Remote Input Events (Mouse / Touch / Scroll / Keyboard)
+    socket.on('input-event', ({ targetId, eventData }) => {
+        // Relay to everyone else in the room: host browser (cursor overlay)
+        // and any native agent listening for OS injection.
+        if (socket.roomId) {
+            socket.to(socket.roomId).emit('remote-input-event', {
+                senderId: socket.id,
+                eventData
+            });
+        } else if (targetId) {
+            io.to(targetId).emit('remote-input-event', {
+                senderId: socket.id,
+                eventData
+            });
+        }
+
+        // Execute OS-level input on this machine unless it is a pure relay
+        if (!RELAY_ONLY && eventData) {
+            osInput.handleEvent(eventData);
+        }
+    });
+
+
+    // Stream Pause & Resume Events
+    socket.on('stream-paused', ({ roomId }) => {
+        socket.to(roomId).emit('stream-paused');
+    });
+
+    socket.on('stream-resumed', ({ roomId }) => {
+        socket.to(roomId).emit('stream-resumed');
+    });
+
+
+    // Connection Quality Ping/Pong
+    socket.on('keep-alive-ping', () => {
+        socket.emit('keep-alive-pong', { timestamp: Date.now() });
+    });
+
+    // Handle Disconnect
+    socket.on('disconnect', () => {
+        console.log(`[-] Client disconnected: ${socket.id}`);
+
+        if (socket.roomId && rooms.has(socket.roomId)) {
+            const room = rooms.get(socket.roomId);
+
+            if (socket.isHost) {
+                // Host left, notify viewers
+                io.to(socket.roomId).emit('host-disconnected');
+                rooms.delete(socket.roomId);
+                console.log(`[Room Closed] Host left Room ${socket.roomId}`);
+            } else {
+                // Viewer left
+                room.viewers.delete(socket.id);
+                io.to(room.hostSocketId).emit('viewer-disconnected', { viewerId: socket.id });
+                console.log(`[Viewer Left] Viewer ${socket.id} left Room ${socket.roomId}`);
+            }
+        }
+    });
+});
+
+const os = require('os');
+
+function getLocalIpAddresses() {
+    const interfaces = os.networkInterfaces();
+    const addresses = [];
+    for (const devName in interfaces) {
+        const iface = interfaces[devName];
+        for (let i = 0; i < iface.length; i++) {
+            const alias = iface[i];
+            if (alias.family === 'IPv4' && !alias.internal) {
+                addresses.push(alias.address);
+            }
+        }
+    }
+    return addresses;
+}
+
+const localtunnel = require('localtunnel');
+
+const https = require('https');
+
+function getPublicIpPassword() {
+    return new Promise((resolve) => {
+        https.get('https://api.ipify.org', (res) => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => resolve(data.trim()));
+        }).on('error', () => resolve(null));
+    });
+}
+
+function startServer(portToTry) {
+    server.listen(portToTry, '0.0.0.0', async () => {
+        const ips = getLocalIpAddresses();
+        const publicIpPass = await getPublicIpPassword();
+
+        console.log(`=======================================================`);
+        console.log(`🚀 ScreenSharing Server running on port ${portToTry}`);
+        console.log(`💻 Local Host Access: http://localhost:${portToTry}`);
+        
+        if (ips.length > 0) {
+            console.log(`📱 Same Wi-Fi Access:`);
+            ips.forEach(ip => console.log(`   👉 http://${ip}:${portToTry}`));
+        }
+
+        console.log(`=======================================================`);
+        // Public tunnel only when explicitly requested (local dev).
+        // On cloud (Render/Railway) the platform already gives a public URL.
+        if (process.env.ENABLE_TUNNEL === '1') {
+            console.log(`🌐 Creating Public Global Internet Link... Please wait...`);
+            try {
+                const tunnel = await localtunnel({ port: portToTry });
+                console.log(`=======================================================`);
+                console.log(`🌎 GLOBAL INTERNET LINK (Works Everywhere):`);
+                console.log(`   👉 ${tunnel.url}`);
+                if (publicIpPass) {
+                    console.log(`🔑 TUNNEL PASSWORD (If page asks for password, enter this):`);
+                    console.log(`   👉 ${publicIpPass}`);
+                } else {
+                    console.log(`🔑 Get Password Link: https://loca.lt/mytunnelpassword`);
+                }
+                console.log(`=======================================================`);
+                tunnel.on('close', () => console.log('[-] Public tunnel closed.'));
+            } catch (err) {
+                console.log('⚠️ Could not open public tunnel automatically.');
+            }
+        } else {
+            console.log(`ℹ️  Cloud/Local mode (no auto tunnel). Set ENABLE_TUNNEL=1 for a public link.`);
+        }
+
+
+
+    }).on('error', (err) => {
+        if (err.code === 'EADDRINUSE') {
+            console.log(`⚠️ Port ${portToTry} is currently in use. Trying port ${portToTry + 1}...`);
+            startServer(portToTry + 1);
+        } else {
+            console.error('Server error:', err);
+        }
+    });
+}
+
+startServer(PORT);
+
+
+

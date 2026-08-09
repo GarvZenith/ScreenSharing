@@ -1,0 +1,12 @@
+{
+  "name": "screensharing-desktop-host-agent",
+  "version": "1.0.0",
+  "description": "Host Desktop Agent for OS-level input injection (Mouse and Keyboard)",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.7.5"
+  }
+}

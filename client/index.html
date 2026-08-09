@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>StreamLink Pro - Persistent Remote Desktop & Screen Sharing</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <!-- Socket.io client script -->
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+    <div class="app-background">
+        <div class="glow-orb orb-1"></div>
+        <div class="glow-orb orb-2"></div>
+        <div class="grid-overlay"></div>
+    </div>
+
+    <!-- MAIN APP CONTAINER -->
+    <main class="app-container" id="app">
+        <!-- HEADER NAVBAR -->
+        <header class="navbar">
+            <div class="logo">
+                <div class="logo-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                        <line x1="8" y1="21" x2="16" y2="21"></line>
+                        <line x1="12" y1="17" x2="12" y2="21"></line>
+                        <path d="M17 9l-4 4-2-2-3 3"></path>
+                    </svg>
+                </div>
+                <span class="logo-text">StreamLink <span class="badge-pro">PRO</span></span>
+            </div>
+
+            <div class="connection-status-pill" id="globalStatusPill">
+                <span class="status-dot disconnected" id="statusDot"></span>
+                <span id="statusText">Disconnected</span>
+            </div>
+        </header>
+
+        <!-- DASHBOARD VIEW (INITIAL SETUP) -->
+        <section class="dashboard-view" id="dashboardView">
+            <div class="hero-section">
+                <h1 class="hero-title">Persistent Remote Access & Screen Sharing</h1>
+                <p class="hero-subtitle">Laptop & Android remote control without session disconnects or time limits.</p>
+            </div>
+
+            <div class="cards-grid">
+                <!-- CARD 1: HOST SCREEN (Share Laptop or Android Screen) -->
+                <div class="glass-card host-card">
+                    <div class="card-header">
+                        <div class="card-icon host-icon">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"></path>
+                                <path d="M8 21h8"></path>
+                                <path d="M12 17v4"></path>
+                                <path d="M17 8l5-5m0 0h-4m4 0v4"></path>
+                            </svg>
+                        </div>
+                        <div>
+                            <h2>Share This Device</h2>
+                            <p>Is Laptop ya Android Screen ko remotely share & access karne ke liye launch karein.</p>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="deviceName">Device Name</label>
+                        <input type="text" id="deviceName" class="custom-input" placeholder="e.g. My Primary Laptop / Android Phone">
+                    </div>
+
+                    <div class="host-options">
+                        <label class="checkbox-container">
+                            <input type="checkbox" id="enableAudio" checked>
+                            <span class="checkmark"></span>
+                            System Audio Share Karein
+                        </label>
+                    </div>
+
+                    <button class="btn btn-primary btn-glow" id="startHostBtn">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                        </svg>
+                        Start Hosting Screen
+                    </button>
+
+                    <!-- HOST ACTIVE PIN DISPLAY -->
+                    <div class="host-active-panel hidden" id="hostActivePanel">
+                        <div class="pin-badge-container">
+                            <span class="pin-label">YOUR ROOM PAIRING CODE</span>
+                            <div class="pin-code-display" id="generatedRoomCode">------</div>
+                            <button class="btn-copy" id="copyCodeBtn" title="Copy Code">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                </svg>
+                                Copy Code
+                            </button>
+                        </div>
+                        <div class="host-live-info">
+                            <div class="pulse-indicator">
+                                <span class="pulse-ring"></span>
+                                <span class="pulse-dot"></span>
+                                LIVE & WAITING FOR REMOTE CONTROLLER
+                            </div>
+                            <p class="info-note">Doosre Laptop ya Phone me yeh Room Code dalein access karne ke liye.</p>
+                        </div>
+                        <button class="btn btn-primary hidden" id="reshareHostBtn">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+                            </svg>
+                            Re-Share Screen / Change Window
+                        </button>
+                        <button class="btn btn-secondary" id="stopHostBtn">Stop Hosting</button>
+                    </div>
+
+                </div>
+
+                <!-- CARD 2: REMOTE CONTROL (Connect to another Laptop/Android) -->
+                <div class="glass-card viewer-card">
+                    <div class="card-header">
+                        <div class="card-icon viewer-icon">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                                <line x1="8" y1="21" x2="16" y2="21"></line>
+                                <line x1="12" y1="17" x2="12" y2="21"></line>
+                                <circle cx="12" cy="10" r="3"></circle>
+                            </svg>
+                        </div>
+                        <div>
+                            <h2>Control Remote Device</h2>
+                            <p>Dusre laptop ya Android device ka Room Code dalkar remotely control karein.</p>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="roomCodeInput">Enter Room Pairing Code</label>
+                        <input type="text" id="roomCodeInput" class="custom-input pin-input" placeholder="e.g. 849201" maxlength="6">
+                    </div>
+
+                    <div class="preset-quality-selector">
+                        <label>Target Stream Quality</label>
+                        <div class="quality-pills">
+                            <button class="pill-btn active" data-quality="1080p">1080p 60fps</button>
+                            <button class="pill-btn" data-quality="720p">720p 30fps</button>
+                            <button class="pill-btn" data-quality="low-latency">Low Latency</button>
+                        </div>
+                    </div>
+
+                    <button class="btn btn-accent btn-glow" id="connectViewerBtn">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M15 3h6v6"></path>
+                            <path d="M10 14L21 3"></path>
+                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                        </svg>
+                        Connect & Remote Access
+                    </button>
+
+                    <div class="error-banner hidden" id="errorMessage"></div>
+                </div>
+            </div>
+
+            <!-- FEATURE HIGHLIGHTS -->
+            <div class="features-row">
+                <div class="feature-item">
+                    <span class="feature-icon">⚡</span>
+                    <div>
+                        <strong>WebRTC Ultra-Low Latency</strong>
+                        <p>Direct peer-to-peer 60 FPS hardware accelerated video streaming.</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <span class="feature-icon">🔒</span>
+                    <div>
+                        <strong>Persistent & Disconnect Free</strong>
+                        <p>Auto ping-pong heartbeat system prevents auto-disconnections.</p>
+                    </div>
+                </div>
+                <div class="feature-item">
+                    <span class="feature-icon">📱</span>
+                    <div>
+                        <strong>Laptop & Android Compatible</strong>
+                        <p>Seamlessly share & remote control across Windows, Mac, Linux & Android.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- STREAM REMOTE CONTROL VIEW (FULLSCREEN STREAM) -->
+        <section class="stream-view hidden" id="streamView">
+            <div class="stream-container" id="streamContainer">
+                <video id="remoteVideo" autoplay playsinline></video>
+                <canvas id="interactionCanvas"></canvas>
+
+                <!-- CURSOR FOLLOWER FOR REMOTE MOUSE -->
+                <div class="remote-cursor hidden" id="remoteCursor">
+                    <div class="cursor-pointer"></div>
+                    <span class="cursor-label" id="remoteCursorLabel">Remote User</span>
+                </div>
+
+                <!-- STREAM OVERLAY FLOATING TOOLBAR -->
+                <div class="stream-toolbar" id="streamToolbar">
+                    <div class="toolbar-drag-handle">::</div>
+                    <div class="toolbar-item status-indicator">
+                        <span class="pulse-dot active"></span>
+                        <span id="streamStatsText">P2P 60 FPS | 12ms</span>
+                    </div>
+                    <div class="toolbar-divider"></div>
+                    
+                    <button class="tool-btn" id="toggleAudioBtn" title="Mute/Unmute Audio">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                            <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                        </svg>
+                    </button>
+
+                    <button class="tool-btn" id="toggleFullscreenBtn" title="Toggle Fullscreen">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>
+                        </svg>
+                    </button>
+
+                    <button class="tool-btn" id="toggleTouchModeBtn" title="Android Touch Mode">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+                            <line x1="12" y1="18" x2="12.01" y2="18"></line>
+                        </svg>
+                    </button>
+
+                    <button class="tool-btn" id="sendKeyComboBtn" title="Send Ctrl+Alt+Del / Special Keys">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="4" width="20" height="16" rx="2" ry="2"></rect>
+                            <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M9 16h6"></path>
+                        </svg>
+                    </button>
+
+                    <button class="tool-btn btn-danger" id="disconnectStreamBtn" title="Disconnect Session">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M18.36 5.64a9 9 0 1 1-12.73 0"></path>
+                            <line x1="12" y1="2" x2="12" y2="12"></line>
+                        </svg>
+                        Disconnect
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script src="app.js"></script>
+</body>
+</html>

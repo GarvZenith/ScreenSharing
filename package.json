@@ -1,0 +1,28 @@
+{
+  "name": "screensharing-remote-control",
+  "version": "1.0.0",
+  "description": "Persistent cross-platform remote screen sharing and control software",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node server/server.js",
+    "tunnel": "npx localtunnel --port 3000",
+    "ngrok": "npx ngrok http 3000"
+  },
+
+  "keywords": [
+    "screensharing",
+    "remote-desktop",
+    "webrtc",
+    "p2p",
+    "android-sharing"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5",
+    "localtunnel": "^2.0.2"
+  }
+
+}

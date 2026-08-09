@@ -1,0 +1,39 @@
+{
+  "name": "streamlink-host",
+  "version": "1.0.0",
+  "description": "StreamLink Host - one-click screen share + remote control agent",
+  "main": "main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.7.5"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.streamlink.host",
+    "productName": "StreamLink Host",
+    "files": [
+      "main.js",
+      "os-input.js",
+      "config.js",
+      "renderer/**/*"
+    ],
+    "win": {
+      "target": "nsis",
+      "artifactName": "StreamLink-Host-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true
+    }
+  }
+}

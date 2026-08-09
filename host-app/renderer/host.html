@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <title>StreamLink Host</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: "Segoe UI", system-ui, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            user-select: none;
+        }
+        .logo { font-size: 18px; font-weight: 600; letter-spacing: 0.5px; color: #38bdf8; margin-bottom: 4px; }
+        .sub { font-size: 13px; color: #94a3b8; margin-bottom: 28px; }
+        .label { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; color: #64748b; margin-bottom: 10px; }
+        .code {
+            font-size: 56px;
+            font-weight: 700;
+            letter-spacing: 12px;
+            color: #f8fafc;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 16px;
+            padding: 20px 28px;
+            min-width: 320px;
+            text-align: center;
+        }
+        .code.waiting { color: #475569; letter-spacing: 6px; font-size: 28px; }
+        .hint { font-size: 13px; color: #94a3b8; margin-top: 18px; text-align: center; line-height: 1.6; max-width: 380px; }
+        .status {
+            margin-top: 26px;
+            display: flex; align-items: center; gap: 8px;
+            font-size: 13px; color: #cbd5e1;
+            background: #1e293b; border-radius: 999px; padding: 8px 16px;
+        }
+        .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; }
+        .dot.ok { background: #22c55e; }
+        .dot.err { background: #ef4444; }
+        .server { position: fixed; bottom: 12px; font-size: 11px; color: #475569; }
+    </style>
+</head>
+<body>
+    <div class="logo">StreamLink Host</div>
+    <div class="sub">Screen share ho rahi hai — neeche wala code teacher ko bhejein</div>
+
+    <div class="label">Aapka Pairing Code</div>
+    <div class="code waiting" id="code">Connecting…</div>
+
+    <div class="hint" id="hint">Server se connect ho raha hai. Ek baar code aa jaye to WhatsApp par teacher ko bhej dein. Yeh window band mat karein.</div>
+
+    <div class="status">
+        <span class="dot" id="dot"></span>
+        <span id="statusText">Starting…</span>
+    </div>
+
+    <div class="server" id="serverLabel"></div>
+
+    <script src="host.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Render.com Blueprint — deploy the StreamLink signaling server for free.
+# Render dashboard -> New -> Blueprint -> apna GitHub repo select karo.
+services:
+  - type: web
+    name: streamlink-server
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server/server.js
+    envVars:
+      - key: RELAY_ONLY
+        value: "1"
