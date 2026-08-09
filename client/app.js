@@ -646,18 +646,28 @@ document.addEventListener('DOMContentLoaded', () => {
         sendInputEvent('keyup', { key: e.key, code: e.code });
     });
 
-    // Fullscreen me system keys (Alt+Tab, Win, etc.) ko browser ke andar lock karo,
-    // fullscreen chhodte hi wapas local ke liye release.
-    document.addEventListener('fullscreenchange', async () => {
-        const fs = !!document.fullscreenElement;
+    // Fullscreen me system keys (Alt+Tab, Win, etc.) ko browser ke andar lock karo.
+    // Robust: focus pakad ke rakho, aur focus wapas aane / stream pe click karne par
+    // dobara lock karo -> keyboard beech me "band" na ho.
+    async function ensureKeyboardCapture() {
+        if (!document.fullscreenElement) return;
+        try { streamContainer.focus(); } catch (e) {}
         try {
-            if (fs && navigator.keyboard && navigator.keyboard.lock) {
-                await navigator.keyboard.lock();
-            } else if (!fs && navigator.keyboard && navigator.keyboard.unlock) {
-                navigator.keyboard.unlock();
-            }
-        } catch (err) {}
+            if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock();
+        } catch (e) {}
+    }
+    function releaseKeyboardCapture() {
+        try {
+            if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+        } catch (e) {}
+    }
+    document.addEventListener('fullscreenchange', () => {
+        if (document.fullscreenElement) ensureKeyboardCapture();
+        else releaseKeyboardCapture();
     });
+    window.addEventListener('focus', ensureKeyboardCapture);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureKeyboardCapture(); });
+    if (interactionCanvas) interactionCanvas.addEventListener('pointerdown', ensureKeyboardCapture);
 
     // Handle Received Remote Input on Host Device
     function handleRemoteInputReceived(eventData) {
