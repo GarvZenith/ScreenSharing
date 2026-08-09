@@ -49,7 +49,7 @@ async function captureScreen() {
     // cursor:'always' => host ka cursor video me aaye. Viewer usi ek cursor ko dekhta
     // aur control karta hai (Chrome Remote Desktop jaisa). Host pe cursor normal rehta hai.
     return navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 30, cursor: 'always' },
+        video: { frameRate: 30, cursor: 'always', width: { max: 1920 }, height: { max: 1080 } },
         audio: true
     });
 }
@@ -112,6 +112,19 @@ async function start() {
         if (peerConnection) { try { peerConnection.close(); } catch (e) {} } // purana connection band -> reconnect clean rahe
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
+
+        // Low-latency tuning: motion hint + framerate priority + bitrate cap
+        localStream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
+        try {
+            const vs = peerConnection.getSenders().find((s) => s.track && s.track.kind === 'video');
+            if (vs) {
+                const p = vs.getParameters();
+                p.degradationPreference = 'maintain-framerate';
+                if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+                p.encodings[0].maxBitrate = 6000000;
+                await vs.setParameters(p);
+            }
+        } catch (e) {}
 
         // Direct P2P channel for remote input (low latency, no cloud round-trip)
         const inputChannel = peerConnection.createDataChannel('remote-input', { ordered: true });

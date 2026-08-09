@@ -437,12 +437,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
         peerConnection.ontrack = (event) => {
             console.log('[WebRTC] Remote track received:', event.track.kind);
+            // Low-latency playback: jitter/playout buffer ~0 -> video turant dikhe
+            try {
+                if (event.receiver) {
+                    event.receiver.playoutDelayHint = 0;
+                    if ('jitterBufferTarget' in event.receiver) event.receiver.jitterBufferTarget = 0;
+                }
+            } catch (e) {}
             if (remoteVideo.srcObject !== event.streams[0]) {
                 remoteVideo.srcObject = event.streams[0];
-                remoteVideo.muted = false;          // host ka audio suno
+                // Video hamesha chale isliye MUTED autoplay (browser rule: bina click ke
+                // sound wala video block ho jata hai). Audio sunne ke liye speaker button
+                // ek baar dabao -> wo click gesture se unmute + play kar dega.
+                remoteVideo.muted = true;
                 remoteVideo.volume = 1;
-                remoteVideo.play().catch(() => {});  // autoplay block ho to speaker button se on karo
-                if (toggleAudioBtn) toggleAudioBtn.classList.add('active');
+                remoteVideo.play().catch(() => {});
+                if (toggleAudioBtn) toggleAudioBtn.classList.remove('active');
             }
         };
 
@@ -668,9 +678,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // TOOLBAR CONTROL HANDLERS
     // =========================================================================
     toggleAudioBtn.addEventListener('click', () => {
-        if (remoteVideo) {
-            remoteVideo.muted = !remoteVideo.muted;
-            toggleAudioBtn.classList.toggle('active', !remoteVideo.muted);
+        if (!remoteVideo) return;
+        remoteVideo.muted = !remoteVideo.muted;
+        toggleAudioBtn.classList.toggle('active', !remoteVideo.muted);
+        if (!remoteVideo.muted) {
+            remoteVideo.volume = 1;
+            remoteVideo.play().catch(() => {}); // click gesture -> audio pakka chale
         }
     });
 
