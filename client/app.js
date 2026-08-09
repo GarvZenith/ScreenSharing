@@ -560,17 +560,25 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Mouse Movement & Click Tracking (Throttled for smooth OS execution)
-    let lastMouseMoveTime = 0;
-
+    // Mouse movement: har animation frame par LATEST position bhejo (throttle-drop
+    // nahi). Isse host cursor precise track karta hai aur final position kabhi miss
+    // nahi hoti -> overshoot/undershoot kaafi kam.
+    let pendingMove = null;
+    let moveScheduled = false;
+    function flushMouseMove() {
+        moveScheduled = false;
+        if (pendingMove) {
+            sendInputEvent('mousemove', pendingMove);
+            pendingMove = null;
+        }
+    }
     interactionCanvas.addEventListener('mousemove', (e) => {
         if (isHost) return;
-        const now = Date.now();
-        if (now - lastMouseMoveTime < 30) return; // Limit mousemove rate to ~30fps
-        lastMouseMoveTime = now;
-
-        const coords = getExactVideoCoordinates(e);
-        sendInputEvent('mousemove', coords);
+        pendingMove = getExactVideoCoordinates(e);
+        if (!moveScheduled) {
+            moveScheduled = true;
+            requestAnimationFrame(flushMouseMove);
+        }
     });
 
     // Send press + release separately so single clicks AND drags work
@@ -711,14 +719,63 @@ document.addEventListener('DOMContentLoaded', () => {
         showError(isTouchMode ? 'Android Touch Mode Enabled' : 'Mouse Precision Mode Enabled');
     });
 
-    // Toolbar show/hide toggle (top center arrow) — auto-hide nahi hota, sirf click se
+    // Movable + auto-hiding toolbar dock
+    const toolbarDock = document.getElementById('toolbarDock');
     const toolbarToggle = document.getElementById('toolbarToggle');
-    const streamToolbar = document.getElementById('streamToolbar');
-    if (toolbarToggle && streamToolbar) {
+    const dragHandle = toolbarDock ? toolbarDock.querySelector('.toolbar-drag-handle') : null;
+    let hideTimer = null;
+    let dockDragging = false;
+
+    function expandToolbar() { if (toolbarDock) toolbarDock.classList.remove('collapsed'); }
+    function collapseToolbar() { if (toolbarDock) toolbarDock.classList.add('collapsed'); }
+    function scheduleToolbarHide() {
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => { if (!dockDragging) collapseToolbar(); }, 4000);
+    }
+
+    if (toolbarDock && toolbarToggle) {
         toolbarToggle.addEventListener('click', () => {
-            streamToolbar.classList.toggle('collapsed');
-            toolbarToggle.classList.toggle('open', !streamToolbar.classList.contains('collapsed'));
+            if (toolbarDock.classList.contains('collapsed')) { expandToolbar(); scheduleToolbarHide(); }
+            else { collapseToolbar(); }
         });
+        // Arrow/dock ko touch (hover) karte hi popup wapas; hatne par auto-hide countdown
+        toolbarDock.addEventListener('mouseenter', () => { expandToolbar(); if (hideTimer) clearTimeout(hideTimer); });
+        toolbarDock.addEventListener('mouseleave', scheduleToolbarHide);
+
+        // :: handle se poora dock kahin bhi drag karo (left/right/top/bottom)
+        if (dragHandle) {
+            dragHandle.addEventListener('pointerdown', (e) => {
+                dockDragging = true;
+                if (hideTimer) clearTimeout(hideTimer);
+                const rect = toolbarDock.getBoundingClientRect();
+                const offsetX = e.clientX - rect.left;
+                const offsetY = e.clientY - rect.top;
+                const cw = streamContainer.clientWidth;
+                const ch = streamContainer.clientHeight;
+                const dw = rect.width;
+                const dh = rect.height;
+                function onMove(ev) {
+                    let left = Math.max(0, Math.min(ev.clientX - offsetX, cw - dw));
+                    let top = Math.max(0, Math.min(ev.clientY - offsetY, ch - dh));
+                    toolbarDock.style.left = left + 'px';
+                    toolbarDock.style.top = top + 'px';
+                    toolbarDock.style.transform = 'none';
+                }
+                function onUp() {
+                    dockDragging = false;
+                    document.removeEventListener('pointermove', onMove);
+                    document.removeEventListener('pointerup', onUp);
+                    scheduleToolbarHide();
+                }
+                document.addEventListener('pointermove', onMove);
+                document.addEventListener('pointerup', onUp);
+                e.preventDefault();
+            });
+        }
+
+        // Start: dikhao, phir 4s baad auto-hide
+        expandToolbar();
+        scheduleToolbarHide();
     }
 
     // Special keys menu (keyboard button) — host ko useful shortcuts bhejta hai

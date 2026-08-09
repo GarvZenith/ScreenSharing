@@ -113,15 +113,17 @@ async function start() {
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 
-        // Low-latency tuning: motion hint + framerate priority + bitrate cap
-        localStream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
+        // Screen sharing = sharpness zaroori. 'detail' + maintain-resolution => text
+        // sharp rahe (blur na ho); zaroorat pade to fps thoda girega, resolution nahi.
+        // Higher bitrate cap taaki jaldi sharp ho jaye.
+        localStream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
         try {
             const vs = peerConnection.getSenders().find((s) => s.track && s.track.kind === 'video');
             if (vs) {
                 const p = vs.getParameters();
-                p.degradationPreference = 'maintain-framerate';
+                p.degradationPreference = 'maintain-resolution';
                 if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-                p.encodings[0].maxBitrate = 6000000;
+                p.encodings[0].maxBitrate = 10000000;
                 await vs.setParameters(p);
             }
         } catch (e) {}

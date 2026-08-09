@@ -200,15 +200,17 @@
                     <span class="cursor-label" id="remoteCursorLabel">Remote User</span>
                 </div>
 
-                <!-- TOOLBAR SHOW/HIDE TOGGLE (top center arrow) -->
+                <!-- MOVABLE TOOLBAR DOCK (:: se drag, kuch secs baad arrow me auto-hide) -->
+                <div class="toolbar-dock" id="toolbarDock">
+                <!-- SHOW/HIDE ARROW -->
                 <button class="toolbar-toggle" id="toolbarToggle" title="Toolbar dikhayein / chhupayein">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <polyline points="6 9 12 15 18 9"></polyline>
                     </svg>
                 </button>
 
-                <!-- STREAM OVERLAY FLOATING TOOLBAR (collapsed by default) -->
-                <div class="stream-toolbar collapsed" id="streamToolbar">
+                <!-- STREAM OVERLAY FLOATING TOOLBAR -->
+                <div class="stream-toolbar" id="streamToolbar">
                     <div class="toolbar-drag-handle">::</div>
                     <div class="toolbar-item status-indicator">
                         <span class="pulse-dot active"></span>
@@ -260,6 +262,7 @@
                     <button data-combo="altf4">Close Window (Alt + F4)</button>
                     <button data-combo="esc">Esc</button>
                     <button data-combo="prtsc">Print Screen</button>
+                </div>
                 </div>
             </div>
         </section>
