@@ -602,7 +602,10 @@ body, html {
 
 /* STREAM FLOATING TOOLBAR */
 .stream-toolbar {
-    position: relative;
+    position: absolute;
+    top: 44px;
+    left: 50%;
+    transform: translateX(-50%);
     z-index: 50;
     display: flex;
     align-items: center;
@@ -616,24 +619,18 @@ body, html {
     transition: opacity var(--transition-fast), transform var(--transition-fast);
 }
 
-.toolbar-dock {
-    position: absolute;
-    top: 16px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-}
-
-.toolbar-dock.collapsed .stream-toolbar,
-.toolbar-dock.collapsed .key-combo-menu {
-    display: none;
+.stream-toolbar.collapsed {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%) translateY(-90px);
 }
 
 .toolbar-toggle {
-    position: relative;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
     width: 48px;
     height: 24px;
     border: 1px solid var(--border-glass);
@@ -651,15 +648,13 @@ body, html {
 
 .toolbar-toggle:hover { color: var(--text-main); }
 .toolbar-toggle svg { transition: transform var(--transition-fast); }
-.toolbar-dock:not(.collapsed) .toolbar-toggle svg { transform: rotate(180deg); }
-.toolbar-dock.collapsed .toolbar-toggle { cursor: none; } /* lone arrow par sirf 1 cursor */
+.toolbar-toggle.open svg { transform: rotate(180deg); }
 
 .key-combo-menu {
     position: absolute;
-    top: 100%;
+    top: 96px;
     left: 50%;
     transform: translateX(-50%);
-    margin-top: 6px;
     z-index: 70;
     display: flex;
     flex-direction: column;
