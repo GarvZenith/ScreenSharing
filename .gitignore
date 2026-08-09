@@ -5,3 +5,5 @@ host-app/dist/
 dist/
 *.log
 .DS_Store
+_frames/
+*.mp4

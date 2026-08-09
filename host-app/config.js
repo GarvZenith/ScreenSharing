@@ -4,5 +4,5 @@
 //  Bina https:// ke mat likhna. Aage slash mat lagana.
 // ============================================================
 module.exports = {
-    SERVER_URL: 'https://YOUR-SERVER-URL.onrender.com'
+    SERVER_URL: 'https://streamlink-server.onrender.com'
 };

@@ -5,7 +5,7 @@
  * aur remote se aaye mouse/keyboard events ko host OS pe inject karta hai.
  */
 
-const { app, BrowserWindow, ipcMain, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session } = require('electron');
 const path = require('path');
 const osInput = require('./os-input');
 
@@ -26,18 +26,21 @@ function createWindow() {
     win.loadFile(path.join(__dirname, 'renderer', 'host.html'));
 }
 
-// Renderer asks for the primary screen source id (no user prompt on Windows)
-ipcMain.handle('get-screen-source', async () => {
-    const sources = await desktopCapturer.getSources({ types: ['screen'] });
-    return sources.length ? sources[0].id : null;
-});
-
 // Renderer forwards remote input events here -> inject into the OS
 ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+    // Auto-pick the primary screen (no picker dialog). This lets the renderer
+    // use getDisplayMedia() so we can request cursor:'never' too.
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+        desktopCapturer.getSources({ types: ['screen'] })
+            .then((sources) => callback({ video: sources[0] }))
+            .catch(() => callback({}));
+    });
+    createWindow();
+});
 
 app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

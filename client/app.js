@@ -475,13 +475,15 @@ document.addEventListener('DOMContentLoaded', () => {
     function sendInputEvent(type, data) {
         const payload = { type, ...data };
 
+        // Prefer the direct P2P data channel (low latency). Only fall back to the
+        // cloud socket relay if the channel isn't open yet.
         if (dataChannel && dataChannel.readyState === 'open') {
             try {
                 dataChannel.send(JSON.stringify(payload));
+                return;
             } catch (e) {}
         }
-        
-        // Also send over signaling socket for instant host OS input execution
+
         if (socket) {
             socket.emit('input-event', { targetId: activeTargetId, eventData: payload });
         }

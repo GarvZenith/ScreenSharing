@@ -45,17 +45,10 @@ function showCode(code) {
 }
 
 async function captureScreen() {
-    const sourceId = await ipcRenderer.invoke('get-screen-source');
-    if (!sourceId) throw new Error('Screen source not found');
-    return navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-            mandatory: {
-                chromeMediaSource: 'desktop',
-                chromeMediaSourceId: sourceId,
-                maxFrameRate: 30
-            }
-        }
+    // cursor:'never' => host ka apna cursor video me na aaye (viewer sirf apna cursor dekhe)
+    return navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30, cursor: 'never' },
+        audio: false
     });
 }
 
@@ -112,6 +105,12 @@ async function start() {
         setStatus('Teacher joining…');
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
+
+        // Direct P2P channel for remote input (low latency, no cloud round-trip)
+        const inputChannel = peerConnection.createDataChannel('remote-input', { ordered: true });
+        inputChannel.onmessage = (ev) => {
+            try { ipcRenderer.send('inject', JSON.parse(ev.data)); } catch (e) {}
+        };
 
         const offer = await peerConnection.createOffer();
         await peerConnection.setLocalDescription(offer);
