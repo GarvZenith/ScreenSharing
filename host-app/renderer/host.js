@@ -45,9 +45,10 @@ function showCode(code) {
 }
 
 async function captureScreen() {
-    // cursor:'never' => host ka apna cursor video me na aaye (viewer sirf apna cursor dekhe)
+    // cursor:'always' => host ka cursor video me aaye. Viewer usi ek cursor ko dekhta
+    // aur control karta hai (Chrome Remote Desktop jaisa). Host pe cursor normal rehta hai.
     return navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 30, cursor: 'never' },
+        video: { frameRate: 30, cursor: 'always' },
         audio: false
     });
 }
@@ -103,7 +104,6 @@ async function start() {
     // A viewer (teacher) joined: we are the offerer
     socket.on('viewer-connected', async ({ viewerId }) => {
         setStatus('Teacher joining…');
-        ipcRenderer.send('cursor-hide'); // host ka cursor hide -> viewer sirf apna cursor dekhe
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 
@@ -135,10 +135,7 @@ async function start() {
         ipcRenderer.send('inject', eventData);
     });
 
-    socket.on('viewer-disconnected', () => {
-        ipcRenderer.send('cursor-show'); // teacher gaya -> host ka cursor wapas laao
-        setStatus('Teacher left — waiting again', 'ok');
-    });
+    socket.on('viewer-disconnected', () => setStatus('Teacher left — waiting again', 'ok'));
 }
 
 start();

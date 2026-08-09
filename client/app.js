@@ -662,10 +662,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return 'Remote Device';
     }
 
-    // Viewer apna cursor NORMAL arrow me dekhe (canvas by default 'crosshair' dikhata
-    // hai). Host ka apna cursor host-side hide ho jata hai, isliye screen par sirf
-    // yehi ek normal cursor dikhega.
-    if (interactionCanvas) interactionCanvas.style.cursor = 'default';
+    // Chrome Remote Desktop jaisa: viewer ka apna local cursor stream (video) ke upar
+    // HIDE, taaki sirf host ki screen ka cursor (video me) dikhe — dono usi ek cursor
+    // ko control karte hain. Toolbar par cursor visible rahe isliye container 'default'.
+    if (interactionCanvas) interactionCanvas.style.cursor = 'none';
     if (streamContainer) streamContainer.style.cursor = 'default';
 
     // Initialize Socket Connection on Load
