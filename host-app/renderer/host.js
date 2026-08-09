@@ -104,6 +104,7 @@ async function start() {
     // A viewer (teacher) joined: we are the offerer
     socket.on('viewer-connected', async ({ viewerId }) => {
         setStatus('Teacher joining…');
+        if (peerConnection) { try { peerConnection.close(); } catch (e) {} } // purana connection band -> reconnect clean rahe
         createPeerConnection(viewerId);
         localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 

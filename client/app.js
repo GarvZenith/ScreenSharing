@@ -54,6 +54,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let selectedQuality = '1080p';
     let isTouchMode = false;
     let keepAliveInterval = null;
+    let reconnectTimer = null;
 
     // WebRTC Configuration with Public STUN Servers
     const rtcConfig = {
@@ -384,11 +385,14 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         peerConnection.onconnectionstatechange = () => {
-            console.log('[WebRTC State]', peerConnection.connectionState);
-            if (peerConnection.connectionState === 'connected') {
+            const state = peerConnection.connectionState;
+            console.log('[WebRTC State]', state);
+            if (state === 'connected') {
                 updateStatus('P2P WebRTC Connected', 'connected');
-            } else if (peerConnection.connectionState === 'failed' || peerConnection.connectionState === 'disconnected') {
+                if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+            } else if (state === 'failed' || state === 'disconnected') {
                 updateStatus('Connection Reconnecting...', 'connecting');
+                scheduleReconnect();
             }
         };
 
@@ -403,6 +407,20 @@ document.addEventListener('DOMContentLoaded', () => {
             dataChannel = event.channel;
             setupDataChannelListeners(dataChannel);
         };
+    }
+
+    // Agar P2P connection drop ho jaye (network hichki), 2.5s baad room dobara join
+    // karke fresh connection banane ki koshish -> freeze na rahe.
+    function scheduleReconnect() {
+        if (isHost || !currentRoomId || reconnectTimer) return;
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (peerConnection && peerConnection.connectionState === 'connected') return;
+            if (peerConnection) { try { peerConnection.close(); } catch (e) {} peerConnection = null; }
+            if (socket && socket.connected) {
+                socket.emit('join-room', { roomId: currentRoomId, deviceType: getDeviceOS() }, () => {});
+            }
+        }, 2500);
     }
 
     async function handleReceiveOffer(offer, senderId) {
