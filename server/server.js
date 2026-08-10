@@ -45,10 +45,10 @@ app.get('/api/turn', (req, res) => {
 app.get('/api/version', (req, res) => {
     res.json({
         android: {
-            versionCode: 1,
-            versionName: "1.0.0",
+            versionCode: 2,
+            versionName: "1.0.1",
             downloadUrl: process.env.ANDROID_APK_URL || `https://${req.get('host')}/download/app-release.apk`,
-            changelog: "Latest StreamLink performance & remote control updates."
+            changelog: "Permanent device code & remote mouse control fixes."
         },
         desktop: {
             version: "1.0.0",

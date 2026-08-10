@@ -7,3 +7,11 @@ dist/
 .DS_Store
 _frames/
 *.mp4
+
+# Android build & cache files
+android/.gradle/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+.externalNativeBuild/

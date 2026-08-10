@@ -77,5 +77,10 @@ Ye tumhare laptop par banega (Node/npm chahiye — tumhare paas hai). Sister ko 
   `client/app.js` ke `iceServers` me daal do.
 
 ## Zaroori baat
-- Remote **control (mouse/keyboard)** sirf **Windows** host par chalega (PowerShell).
+- Remote **control (mouse/keyboard)** Windows host par chalega (PowerShell) aur Android host par (Shizuku / Accessibility Service).
+- **Android App & Auto-Updater**:
+  - Android APK build karne ke liye `android/` directory me `.\gradlew.bat assembleDebug` (ya assembleRelease) chalayein.
+  - Server `/api/version` endpoint automatically naye release version ko announce karta hai.
+  - App launch hote hi automatic check karega aur direct in-app update prompt karega taaki baar-baar manual build ki zarurat na pade.
 - Ye tumhare bharose ke logon ke beech ka tool hai — kisi anjaan ko code/app mat bhejo.
+
