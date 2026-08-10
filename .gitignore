@@ -8,10 +8,6 @@ dist/
 _frames/
 *.mp4
 
-# Android build & cache files
-android/.gradle/
-android/app/build/
-android/local.properties
-android/.idea/
-android/captures/
-.externalNativeBuild/
+# Separate Android Repository
+android/
+releases/
