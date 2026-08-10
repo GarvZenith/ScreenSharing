@@ -567,7 +567,7 @@ body, html {
     width: 100%;
     height: 100%;
     z-index: 10;
-    cursor: none; /* video ke upar local cursor hide -> sirf host ka cursor dikhe */
+    cursor: crosshair; /* Visible pointer over video stream */
 }
 
 /* REMOTE CURSOR FOLLOWER */
