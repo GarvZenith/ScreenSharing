@@ -11,16 +11,20 @@ const { ipcRenderer } = require('electron');
 const { io } = require('socket.io-client');
 const { SERVER_URL } = require('../config');
 
-const rtcConfig = {
-    iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        // Free public TURN so it works across different cities / ISPs.
-        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-        { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
-    ]
-};
+// ICE servers: server (/api/turn) se metered TURN load hote hain. Fallback: STUN + public TURN.
+let iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+];
+async function loadIceServers() {
+    try {
+        const res = await fetch(SERVER_URL + '/api/turn');
+        const arr = await res.json();
+        if (Array.isArray(arr) && arr.length) iceServers = arr;
+    } catch (e) {}
+}
 
 const codeEl = document.getElementById('code');
 const hintEl = document.getElementById('hint');
@@ -57,7 +61,7 @@ async function captureScreen() {
 }
 
 function createPeerConnection(targetId) {
-    peerConnection = new RTCPeerConnection(rtcConfig);
+    peerConnection = new RTCPeerConnection({ iceServers });
 
     peerConnection.onicecandidate = (event) => {
         if (event.candidate) {
@@ -92,7 +96,7 @@ function setupFileChannel(ch) {
     ch.onmessage = (e) => {
         if (typeof e.data === 'string') {
             let m; try { m = JSON.parse(e.data); } catch (_) { return; }
-            if (m.t === 'meta') { incomingFile = { name: m.name, chunks: [] }; fileToast('Receiving ' + m.name + '…'); }
+            if (m.t === 'meta') { incomingFile = { name: m.name, chunks: [] }; ipcRenderer.send('show-window'); fileToast('Receiving ' + m.name + '…'); }
             else if (m.t === 'end') { finishIncomingFile(); }
         } else if (incomingFile) {
             incomingFile.chunks.push(e.data);
@@ -105,11 +109,13 @@ async function finishIncomingFile() {
     try {
         const arr = new Uint8Array(await new Blob(f.chunks).arrayBuffer());
         const p = await ipcRenderer.invoke('save-file', { name: f.name, buffer: arr });
-        fileToast('Saved: ' + p);
+        fileToast(p ? ('Saved: ' + p) : 'Save cancelled');
     } catch (e) { fileToast('Save failed'); }
+    ipcRenderer.send('hide-window'); // transfer done -> wapas tray me
 }
 async function sendFilesOverChannel(files) {
     if (!fileChannel || fileChannel.readyState !== 'open') { fileToast('Teacher connected nahi hai'); return; }
+    ipcRenderer.send('show-window');
     for (const file of files) {
         fileToast('Sending ' + file.name + '…');
         fileChannel.send(JSON.stringify({ t: 'meta', name: file.name, size: file.size }));
@@ -124,6 +130,7 @@ async function sendFilesOverChannel(files) {
         fileChannel.send(JSON.stringify({ t: 'end', name: file.name }));
         fileToast('Sent: ' + file.name);
     }
+    ipcRenderer.send('hide-window');
 }
 // Host window par file drop -> teacher (viewer) ko bhejo
 ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); }));
@@ -134,6 +141,7 @@ document.addEventListener('drop', (e) => {
 
 async function start() {
     deviceId = await ipcRenderer.invoke('get-device-id'); // permanent code
+    await loadIceServers(); // TURN load before connecting
 
     try {
         localStream = await captureScreen();

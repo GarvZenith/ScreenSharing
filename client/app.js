@@ -58,19 +58,21 @@ document.addEventListener('DOMContentLoaded', () => {
     let fileChannel = null;
     let incomingFile = null;
 
-    // WebRTC Configuration with Public STUN Servers
-    const rtcConfig = {
-        iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-            { urls: 'stun:stun2.l.google.com:19302' },
-            // Free public TURN (relay) so it connects across different cities/ISPs.
-            // For heavy use, get your own free TURN at https://www.metered.ca/tools/openrelay/
-            { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-            { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-            { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
-        ]
-    };
+    // ICE servers: server (/api/turn) se metered TURN load hote hain (reliable relay).
+    // Fallback: STUN + public TURN.
+    let iceServers = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+    ];
+    async function loadIceServers() {
+        try {
+            const res = await fetch('/api/turn');
+            const arr = await res.json();
+            if (Array.isArray(arr) && arr.length) iceServers = arr;
+        } catch (e) {}
+    }
 
     // Initialize Socket.io Connection
     function initSocket() {
@@ -414,7 +416,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // WEBRTC PEER CONNECTION PIPELINE
     // =========================================================================
     function createPeerConnection(targetId) {
-        peerConnection = new RTCPeerConnection(rtcConfig);
+        peerConnection = new RTCPeerConnection({ iceServers });
 
         peerConnection.onicecandidate = (event) => {
             if (event.candidate) {
@@ -853,12 +855,39 @@ document.addEventListener('DOMContentLoaded', () => {
     function finishIncomingFile() {
         if (!incomingFile) return;
         const f = incomingFile; incomingFile = null;
-        const url = URL.createObjectURL(new Blob(f.chunks));
-        const a = document.createElement('a');
-        a.href = url; a.download = f.name;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 15000);
-        fileToast('Downloaded: ' + f.name);
+        const blob = new Blob(f.chunks);
+        // Browser save-path poochne ke liye user click chahiye -> ek "Save…" prompt dikhao
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1e293b;color:#e2e8f0;padding:12px 18px;border-radius:12px;z-index:99999;border:1px solid #334155;font:13px system-ui,sans-serif;display:flex;gap:12px;align-items:center;';
+        const label = document.createElement('span');
+        label.textContent = 'File aayi: ' + f.name;
+        const btn = document.createElement('button');
+        btn.textContent = 'Save…';
+        btn.style.cssText = 'background:#38bdf8;color:#000;border:none;border-radius:8px;padding:6px 14px;cursor:pointer;font-weight:600;';
+        btn.onclick = async () => {
+            try {
+                if (window.showSaveFilePicker) {
+                    const handle = await window.showSaveFilePicker({ suggestedName: f.name });
+                    const w = await handle.createWritable();
+                    await w.write(blob);
+                    await w.close();
+                } else {
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url; a.download = f.name;
+                    document.body.appendChild(a); a.click(); a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 15000);
+                }
+                bar.remove();
+            } catch (e) {
+                if (e && e.name === 'AbortError') return; // cancel -> bar rehne do
+                fileToast('Save failed');
+            }
+        };
+        bar.appendChild(label);
+        bar.appendChild(btn);
+        document.body.appendChild(bar);
+        setTimeout(() => { if (bar.parentNode) bar.remove(); }, 60000);
     }
     async function sendFilesOverChannel(files) {
         if (!fileChannel || fileChannel.readyState !== 'open') { fileToast('File transfer ready nahi (connect karo)'); return; }
@@ -890,5 +919,6 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('drop', (e) => { if (!streamView.classList.contains('hidden')) e.preventDefault(); });
 
     // Initialize Socket Connection on Load
+    loadIceServers();
     initSocket();
 });

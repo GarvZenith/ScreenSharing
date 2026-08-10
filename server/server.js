@@ -19,6 +19,28 @@ const PORT = process.env.PORT || 3000;
 // Serve static frontend files from client directory
 app.use(express.static(path.join(__dirname, '../client')));
 
+// TURN credentials endpoint. SECRET Render env var me rehta hai (front-end me nahi).
+// Client isse fetch karke apne iceServers banata hai.
+const METERED_SECRET = process.env.METERED_SECRET || '';
+const METERED_DOMAIN = process.env.METERED_DOMAIN || 'streamlink-garv.metered.live';
+app.get('/api/turn', (req, res) => {
+    const base = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+    if (!METERED_SECRET) return res.json(base);
+    require('https').get(`https://${METERED_DOMAIN}/api/v1/turn/credentials?apiKey=${METERED_SECRET}`, (r) => {
+        let data = '';
+        r.on('data', (c) => (data += c));
+        r.on('end', () => {
+            try {
+                const turn = JSON.parse(data);
+                res.json(Array.isArray(turn) ? base.concat(turn) : base);
+            } catch (e) { res.json(base); }
+        });
+    }).on('error', () => res.json(base));
+});
+
 // Active session storage
 // Key: roomId, Value: { hostSocketId, viewers: Set<socketId>, roomPin, createdAt }
 const rooms = new Map();

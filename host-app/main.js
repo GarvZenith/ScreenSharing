@@ -7,7 +7,7 @@
  * hai (connection nahi tootta), aur login par auto-start hota hai.
  */
 
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const osInput = require('./os-input');
@@ -82,13 +82,21 @@ ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
 });
 
-// Viewer se aayi file ko host ke Downloads folder me save karo
+// Viewer se aayi file save karo -> pehle path poocho (Save dialog)
 ipcMain.handle('save-file', async (_event, { name, buffer }) => {
-    const safe = String(name || 'file').replace(/[\\/:*?"<>|]/g, '_');
-    const fp = path.join(app.getPath('downloads'), safe);
-    fs.writeFileSync(fp, Buffer.from(buffer));
-    return fp;
+    if (win) { win.show(); win.focus(); }
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'File kahan save karni hai?',
+        defaultPath: String(name || 'file')
+    });
+    if (canceled || !filePath) return null;
+    fs.writeFileSync(filePath, Buffer.from(buffer));
+    return filePath;
 });
+
+// File transfer ke waqt host window auto show/hide
+ipcMain.on('show-window', () => { if (win) { win.show(); win.focus(); } });
+ipcMain.on('hide-window', () => { if (win && !isQuitting) win.hide(); });
 
 // Ek hi instance chale (dobara launch par existing window dikhe)
 const gotLock = app.requestSingleInstanceLock();
