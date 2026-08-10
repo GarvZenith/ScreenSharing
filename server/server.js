@@ -47,7 +47,7 @@ app.get('/api/version', (req, res) => {
         android: {
             versionCode: 2,
             versionName: "1.0.1",
-            downloadUrl: process.env.ANDROID_APK_URL || `https://${req.get('host')}/download/app-release.apk`,
+            downloadUrl: process.env.ANDROID_APK_URL || "https://raw.githubusercontent.com/GarvZenith/StreamLink-Android/master/releases/app-release.apk",
             changelog: "Permanent device code & remote mouse control fixes."
         },
         desktop: {
