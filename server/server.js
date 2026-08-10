@@ -41,6 +41,27 @@ app.get('/api/turn', (req, res) => {
     }).on('error', () => res.json(base));
 });
 
+// Version endpoint for Auto-Updater (Android app & Desktop Host app)
+app.get('/api/version', (req, res) => {
+    res.json({
+        android: {
+            versionCode: 1,
+            versionName: "1.0.0",
+            downloadUrl: process.env.ANDROID_APK_URL || `https://${req.get('host')}/download/app-release.apk`,
+            changelog: "Latest StreamLink performance & remote control updates."
+        },
+        desktop: {
+            version: "1.0.0",
+            downloadUrl: process.env.DESKTOP_EXE_URL || `https://${req.get('host')}/download/StreamLink-Host-Setup.exe`,
+            changelog: "Latest desktop host release."
+        }
+    });
+});
+
+// Downloads static directory
+app.use('/download', express.static(path.join(__dirname, '../releases')));
+
+
 // Active session storage
 // Key: roomId, Value: { hostSocketId, viewers: Set<socketId>, roomPin, createdAt }
 const rooms = new Map();
