@@ -11,6 +11,7 @@ const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativ
 const path = require('path');
 const fs = require('fs');
 const osInput = require('./os-input');
+const { autoUpdater } = require('electron-updater');
 
 // Small tray icon (embedded so no extra file needed)
 const TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAApklEQVR4nGNgGOmAEZ+kxd4f/6lhyQlnDpz2YJWglsXEOISJXpbjMpuJkAJaOwIjBOgN4A6gh++x2TV4QmDEOoCFGEVXQrXIMlxn9TWCaoZGCMAAMT5iYCAtxAY8BEYdMOoAknIBueUBPjA0QoDY/E8OGPAQGHAHkJQIYQBfYiQ1uuAhgK/pTG2AbBdZIUDNRImSBugRCuh2YCRCWjoCm9kD3jUbBQAmYjHvkrut8QAAAABJRU5ErkJggg==';
@@ -81,6 +82,14 @@ ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
 });
 
+// Viewer se aayi file ko host ke Downloads folder me save karo
+ipcMain.handle('save-file', async (_event, { name, buffer }) => {
+    const safe = String(name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+    const fp = path.join(app.getPath('downloads'), safe);
+    fs.writeFileSync(fp, Buffer.from(buffer));
+    return fp;
+});
+
 // Ek hi instance chale (dobara launch par existing window dikhe)
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -106,6 +115,16 @@ if (!gotLock) {
 
         createTray();
         createWindow();
+
+        // Auto-update: GitHub Releases se naya version khud download hoga aur app
+        // quit/restart (ya reboot) par install ho jayega. (Sirf built app me chalta hai.)
+        try {
+            autoUpdater.autoInstallOnAppQuit = true;
+            autoUpdater.checkForUpdatesAndNotify();
+            setInterval(() => { try { autoUpdater.checkForUpdates(); } catch (e) {} }, 6 * 60 * 60 * 1000);
+        } catch (e) {
+            console.error('[autoUpdater]', e);
+        }
     });
 }
 

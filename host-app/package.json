@@ -10,7 +10,8 @@
     "dist": "electron-builder --win nsis"
   },
   "dependencies": {
-    "socket.io-client": "^4.7.5"
+    "socket.io-client": "^4.7.5",
+    "electron-updater": "^6.3.9"
   },
   "devDependencies": {
     "electron": "^31.7.7",
@@ -34,6 +35,13 @@
       "perMachine": false,
       "runAfterFinish": true,
       "createDesktopShortcut": true
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "GarvZenith",
+        "repo": "ScreenSharing"
+      }
+    ]
   }
 }

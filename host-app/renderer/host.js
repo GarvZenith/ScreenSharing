@@ -33,6 +33,8 @@ let peerConnection = null;
 let localStream = null;
 let roomId = null;
 let deviceId = null; // permanent 6-digit ID -> code hamesha same rehta hai
+let fileChannel = null;
+let incomingFile = null;
 
 function setStatus(text, state) {
     statusEl.textContent = text;
@@ -70,6 +72,65 @@ function createPeerConnection(targetId) {
         else setStatus('Link: ' + s);
     };
 }
+
+// ---- File transfer (host <-> viewer) over 'file' datachannel ----
+function fileToast(msg) {
+    let t = document.getElementById('fileToast');
+    if (!t) {
+        t = document.createElement('div');
+        t.id = 'fileToast';
+        t.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(12,18,34,0.95);color:#e2e8f0;padding:10px 16px;border-radius:10px;font:13px system-ui,sans-serif;z-index:99999;border:1px solid rgba(255,255,255,0.15);pointer-events:none;';
+        document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.style.display = 'block';
+    clearTimeout(t._h);
+    t._h = setTimeout(() => { t.style.display = 'none'; }, 3500);
+}
+function setupFileChannel(ch) {
+    ch.binaryType = 'arraybuffer';
+    ch.onmessage = (e) => {
+        if (typeof e.data === 'string') {
+            let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+            if (m.t === 'meta') { incomingFile = { name: m.name, chunks: [] }; fileToast('Receiving ' + m.name + '…'); }
+            else if (m.t === 'end') { finishIncomingFile(); }
+        } else if (incomingFile) {
+            incomingFile.chunks.push(e.data);
+        }
+    };
+}
+async function finishIncomingFile() {
+    if (!incomingFile) return;
+    const f = incomingFile; incomingFile = null;
+    try {
+        const arr = new Uint8Array(await new Blob(f.chunks).arrayBuffer());
+        const p = await ipcRenderer.invoke('save-file', { name: f.name, buffer: arr });
+        fileToast('Saved: ' + p);
+    } catch (e) { fileToast('Save failed'); }
+}
+async function sendFilesOverChannel(files) {
+    if (!fileChannel || fileChannel.readyState !== 'open') { fileToast('Teacher connected nahi hai'); return; }
+    for (const file of files) {
+        fileToast('Sending ' + file.name + '…');
+        fileChannel.send(JSON.stringify({ t: 'meta', name: file.name, size: file.size }));
+        const CHUNK = 16 * 1024;
+        let offset = 0;
+        while (offset < file.size) {
+            while (fileChannel.bufferedAmount > 8 * 1024 * 1024) { await new Promise((r) => setTimeout(r, 40)); }
+            const buf = await file.slice(offset, offset + CHUNK).arrayBuffer();
+            fileChannel.send(buf);
+            offset += CHUNK;
+        }
+        fileChannel.send(JSON.stringify({ t: 'end', name: file.name }));
+        fileToast('Sent: ' + file.name);
+    }
+}
+// Host window par file drop -> teacher (viewer) ko bhejo
+['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); }));
+document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) sendFilesOverChannel(e.dataTransfer.files);
+});
 
 async function start() {
     deviceId = await ipcRenderer.invoke('get-device-id'); // permanent code
@@ -146,6 +207,10 @@ async function start() {
         inputChannel.onmessage = (ev) => {
             try { ipcRenderer.send('inject', JSON.parse(ev.data)); } catch (e) {}
         };
+
+        // Dedicated channel for file transfer (dono taraf)
+        fileChannel = peerConnection.createDataChannel('file', { ordered: true });
+        setupFileChannel(fileChannel);
 
         const offer = await peerConnection.createOffer();
         await peerConnection.setLocalDescription(offer);

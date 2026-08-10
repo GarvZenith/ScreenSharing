@@ -55,6 +55,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let isTouchMode = false;
     let keepAliveInterval = null;
     let reconnectTimer = null;
+    let fileChannel = null;
+    let incomingFile = null;
 
     // WebRTC Configuration with Public STUN Servers
     const rtcConfig = {
@@ -429,9 +431,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (state === 'connected') {
                 updateStatus('P2P WebRTC Connected', 'connected');
                 if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-            } else if (state === 'failed' || state === 'disconnected') {
+            } else if (state === 'failed') {
                 updateStatus('Connection Reconnecting...', 'connecting');
-                scheduleReconnect();
+                scheduleReconnect(2000);
+            } else if (state === 'disconnected') {
+                // 'disconnected' aksar khud recover ho jata hai -> zyada time do.
+                // Turant rejoin mat karo warna reconnect loop banta hai (video black).
+                updateStatus('Network unstable…', 'connecting');
+                scheduleReconnect(9000);
             }
         };
 
@@ -457,23 +464,30 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         peerConnection.ondatachannel = (event) => {
-            dataChannel = event.channel;
-            setupDataChannelListeners(dataChannel);
+            const ch = event.channel;
+            if (ch.label === 'file') {
+                fileChannel = ch;
+                setupFileChannel(ch);
+            } else {
+                dataChannel = ch;
+                setupDataChannelListeners(ch);
+            }
         };
     }
 
     // Agar P2P connection drop ho jaye (network hichki), 2.5s baad room dobara join
     // karke fresh connection banane ki koshish -> freeze na rahe.
-    function scheduleReconnect() {
+    function scheduleReconnect(delay) {
         if (isHost || !currentRoomId || reconnectTimer) return;
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
+            // Agar tab tak connect ho gaya to kuch mat karo (loop se bacho)
             if (peerConnection && peerConnection.connectionState === 'connected') return;
             if (peerConnection) { try { peerConnection.close(); } catch (e) {} peerConnection = null; }
             if (socket && socket.connected) {
                 socket.emit('join-room', { roomId: currentRoomId, deviceType: getDeviceOS() }, () => {});
             }
-        }, 2500);
+        }, delay || 3000);
     }
 
     async function handleReceiveOffer(offer, senderId) {
@@ -809,6 +823,71 @@ document.addEventListener('DOMContentLoaded', () => {
     // ko control karte hain. Toolbar par cursor visible rahe isliye container 'default'.
     if (interactionCanvas) interactionCanvas.style.cursor = 'none';
     if (streamContainer) streamContainer.style.cursor = 'default';
+
+    // ---- File transfer (viewer <-> host) over 'file' datachannel ----
+    function fileToast(msg) {
+        let t = document.getElementById('fileToast');
+        if (!t) {
+            t = document.createElement('div');
+            t.id = 'fileToast';
+            t.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(12,18,34,0.95);color:#e2e8f0;padding:10px 16px;border-radius:10px;font:13px system-ui,sans-serif;z-index:99999;border:1px solid rgba(255,255,255,0.15);pointer-events:none;';
+            document.body.appendChild(t);
+        }
+        t.textContent = msg;
+        t.style.display = 'block';
+        clearTimeout(t._h);
+        t._h = setTimeout(() => { t.style.display = 'none'; }, 3500);
+    }
+    function setupFileChannel(ch) {
+        ch.binaryType = 'arraybuffer';
+        ch.onmessage = (e) => {
+            if (typeof e.data === 'string') {
+                let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+                if (m.t === 'meta') { incomingFile = { name: m.name, chunks: [] }; fileToast('Receiving ' + m.name + '…'); }
+                else if (m.t === 'end') { finishIncomingFile(); }
+            } else if (incomingFile) {
+                incomingFile.chunks.push(e.data);
+            }
+        };
+    }
+    function finishIncomingFile() {
+        if (!incomingFile) return;
+        const f = incomingFile; incomingFile = null;
+        const url = URL.createObjectURL(new Blob(f.chunks));
+        const a = document.createElement('a');
+        a.href = url; a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 15000);
+        fileToast('Downloaded: ' + f.name);
+    }
+    async function sendFilesOverChannel(files) {
+        if (!fileChannel || fileChannel.readyState !== 'open') { fileToast('File transfer ready nahi (connect karo)'); return; }
+        for (const file of files) {
+            fileToast('Sending ' + file.name + '…');
+            fileChannel.send(JSON.stringify({ t: 'meta', name: file.name, size: file.size }));
+            const CHUNK = 16 * 1024;
+            let offset = 0;
+            while (offset < file.size) {
+                while (fileChannel.bufferedAmount > 8 * 1024 * 1024) { await new Promise((r) => setTimeout(r, 40)); }
+                const buf = await file.slice(offset, offset + CHUNK).arrayBuffer();
+                fileChannel.send(buf);
+                offset += CHUNK;
+            }
+            fileChannel.send(JSON.stringify({ t: 'end', name: file.name }));
+            fileToast('Sent: ' + file.name);
+        }
+    }
+    // Stream par file drop -> host ko bhejo
+    ['dragenter', 'dragover'].forEach((ev) => {
+        interactionCanvas.addEventListener(ev, (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
+    });
+    interactionCanvas.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) sendFilesOverChannel(e.dataTransfer.files);
+    });
+    // Galti se bahar drop ho to browser file na khole (sirf stream view me)
+    window.addEventListener('dragover', (e) => { if (!streamView.classList.contains('hidden')) e.preventDefault(); });
+    window.addEventListener('drop', (e) => { if (!streamView.classList.contains('hidden')) e.preventDefault(); });
 
     // Initialize Socket Connection on Load
     initSocket();
