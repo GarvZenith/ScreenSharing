@@ -45,10 +45,10 @@ app.get('/api/turn', (req, res) => {
 app.get('/api/version', (req, res) => {
     res.json({
         android: {
-            versionCode: 2,
-            versionName: "1.0.1",
+            versionCode: 3,
+            versionName: "1.0.2",
             downloadUrl: process.env.ANDROID_APK_URL || `https://${req.get('host')}/download/app-release.apk`,
-            changelog: "Permanent device code & remote mouse control fixes."
+            changelog: "Enhanced laser cursor pointer overlay and fixed accessibility tap control."
         },
         desktop: {
             version: "1.0.0",

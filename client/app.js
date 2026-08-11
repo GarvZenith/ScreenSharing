@@ -579,6 +579,57 @@ document.addEventListener('DOMContentLoaded', () => {
     // Mouse movement: har animation frame par LATEST position bhejo (throttle-drop
     // nahi). Isse host cursor precise track karta hai aur final position kabhi miss
     // nahi hoti -> overshoot/undershoot kaafi kam.
+    // Virtual Canvas Cursor & Touch Ripple Overlay
+    const canvasCtx = interactionCanvas ? interactionCanvas.getContext('2d') : null;
+    let mouseCanvasX = -100, mouseCanvasY = -100, isMouseInside = false;
+    const ripples = [];
+
+    function resizeCanvas() {
+        if (!interactionCanvas) return;
+        const rect = interactionCanvas.getBoundingClientRect();
+        interactionCanvas.width = rect.width;
+        interactionCanvas.height = rect.height;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function renderCanvasOverlay() {
+        if (!canvasCtx || !interactionCanvas) return;
+        canvasCtx.clearRect(0, 0, interactionCanvas.width, interactionCanvas.height);
+
+        // Draw Click Ripples
+        for (let i = ripples.length - 1; i >= 0; i--) {
+            const r = ripples[i];
+            r.r += 2.5;
+            r.a -= 0.05;
+            if (r.a <= 0) { ripples.splice(i, 1); continue; }
+            canvasCtx.beginPath();
+            canvasCtx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+            canvasCtx.strokeStyle = `rgba(0, 242, 254, ${r.a})`;
+            canvasCtx.lineWidth = 3;
+            canvasCtx.stroke();
+        }
+
+        // Draw Glowing Laser Pointer Dot
+        if (isMouseInside && mouseCanvasX >= 0 && mouseCanvasY >= 0) {
+            canvasCtx.beginPath();
+            canvasCtx.arc(mouseCanvasX, mouseCanvasY, 10, 0, Math.PI * 2);
+            canvasCtx.fillStyle = 'rgba(0, 242, 254, 0.3)';
+            canvasCtx.fill();
+            canvasCtx.strokeStyle = '#00f2fe';
+            canvasCtx.lineWidth = 2;
+            canvasCtx.stroke();
+
+            canvasCtx.beginPath();
+            canvasCtx.arc(mouseCanvasX, mouseCanvasY, 3, 0, Math.PI * 2);
+            canvasCtx.fillStyle = '#ffffff';
+            canvasCtx.fill();
+        }
+
+        requestAnimationFrame(renderCanvasOverlay);
+    }
+    requestAnimationFrame(renderCanvasOverlay);
+
     let pendingMove = null;
     let moveScheduled = false;
     function flushMouseMove() {
@@ -590,6 +641,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     interactionCanvas.addEventListener('mousemove', (e) => {
         if (isHost) return;
+        const rect = interactionCanvas.getBoundingClientRect();
+        mouseCanvasX = e.clientX - rect.left;
+        mouseCanvasY = e.clientY - rect.top;
+        isMouseInside = true;
+
         pendingMove = getExactVideoCoordinates(e);
         if (!moveScheduled) {
             moveScheduled = true;
@@ -597,9 +653,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    interactionCanvas.addEventListener('mouseenter', () => { isMouseInside = true; resizeCanvas(); });
+    interactionCanvas.addEventListener('mouseleave', () => { isMouseInside = false; });
+
     // Send press + release separately so single clicks AND drags work
     interactionCanvas.addEventListener('mousedown', (e) => {
         if (isHost) return;
+        const rect = interactionCanvas.getBoundingClientRect();
+        ripples.push({ x: e.clientX - rect.left, y: e.clientY - rect.top, r: 4, a: 1.0 });
+
         const coords = getExactVideoCoordinates(e);
         const button = e.button === 0 ? 'left' : (e.button === 2 ? 'right' : 'middle');
         sendInputEvent('mousedown', { ...coords, button });
@@ -823,7 +885,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Chrome Remote Desktop jaisa: viewer ka apna local cursor stream (video) ke upar
     // HIDE, taaki sirf host ki screen ka cursor (video me) dikhe — dono usi ek cursor
     // ko control karte hain. Toolbar par cursor visible rahe isliye container 'default'.
-    if (interactionCanvas) interactionCanvas.style.cursor = 'none';
+    if (interactionCanvas) interactionCanvas.style.cursor = 'crosshair';
     if (streamContainer) streamContainer.style.cursor = 'default';
 
     // ---- File transfer (viewer <-> host) over 'file' datachannel ----
