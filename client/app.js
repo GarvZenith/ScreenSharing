@@ -52,13 +52,30 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentRoomId = null;
     let activeTargetId = null;
     let remoteHostType = '';
-    let selectedQuality = '1080p';
+    let selectedQuality = '720p';
     let isTouchMode = false;
     let keepAliveInterval = null;
     let reconnectTimer = null;
     let fileChannel = null;
     let incomingFile = null;
     let pendingIceCandidates = [];
+
+    async function drainPendingIceCandidates() {
+        if (!peerConnection || !peerConnection.remoteDescription) return;
+        let drained = 0;
+        while (pendingIceCandidates.length > 0) {
+            const cand = pendingIceCandidates.shift();
+            try {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
+                drained++;
+            } catch (e) {
+                console.warn('[WebRTC] Failed to add queued ICE candidate:', e);
+            }
+        }
+        if (drained > 0) {
+            console.log(`[WebRTC] Flushed ${drained} queued ICE candidate(s)`);
+        }
+    }
 
     // Distinct Session & Disconnect States (BUG-NEW-004)
     const SessionState = {
@@ -146,18 +163,6 @@ document.addEventListener('DOMContentLoaded', () => {
             activeTargetId = senderId;
             await handleReceiveOffer(offer, senderId);
         });
-
-        async function drainPendingIceCandidates() {
-            if (!peerConnection || !peerConnection.remoteDescription) return;
-            while (pendingIceCandidates.length > 0) {
-                const cand = pendingIceCandidates.shift();
-                try {
-                    await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
-                } catch (e) {
-                    console.warn('[WebRTC] Failed to add queued ICE candidate:', e);
-                }
-            }
-        }
 
         socket.on('signal-answer', async ({ senderId, answer }) => {
             console.log('[WebRTC] Received Answer from', senderId);
@@ -685,9 +690,7 @@ document.addEventListener('DOMContentLoaded', () => {
     async function handleReceiveOffer(offer, senderId) {
         createPeerConnection(senderId);
         await peerConnection.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
-        if (typeof drainPendingIceCandidates === 'function') {
-            await drainPendingIceCandidates();
-        }
+        await drainPendingIceCandidates();
         
         const answer = await peerConnection.createAnswer();
         await peerConnection.setLocalDescription(answer);

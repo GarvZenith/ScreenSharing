@@ -13,10 +13,10 @@ object AgentConfig {
     private const val KEY_FLEET = "fleet_key"
     private const val KEY_NAME = "device_name"
 
-    const val CAPTURE_MAX_W = 720
-    const val CAPTURE_MAX_H = 1560
+    const val CAPTURE_MAX_W = 544
+    const val CAPTURE_MAX_H = 1200
     const val CAPTURE_FPS = 30
-    const val MAX_BITRATE_BPS = 2_000_000
+    const val MAX_BITRATE_BPS = 1_500_000
 
     fun getServerUrl(ctx: Context): String {
         val raw = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

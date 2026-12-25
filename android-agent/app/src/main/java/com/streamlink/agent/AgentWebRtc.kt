@@ -119,6 +119,17 @@ class AgentWebRtcClient(
     fun startOffer(quality: String) {
         setTargetQuality(quality)
         val p = pc ?: return
+        try {
+            val caps = AgentWebRtcCore.factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+            val codecs = caps.codecs ?: emptyList()
+            val h264 = codecs.filter { it.mimeType.equals("video/H264", ignoreCase = true) }
+            if (h264.isNotEmpty()) {
+                val ordered = h264 + codecs.filterNot { it.mimeType.equals("video/H264", ignoreCase = true) }
+                p.transceivers.firstOrNull {
+                    it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO || it.sender.track()?.kind() == "video"
+                }?.setCodecPreferences(ordered)
+            }
+        } catch (_: Exception) {}
         p.createOffer(object : SdpObserver {
             override fun onCreateSuccess(sdp: SessionDescription) {
                 p.setLocalDescription(NoopSdp(), sdp)
@@ -153,8 +164,8 @@ class AgentWebRtcClient(
 
     fun setTargetQuality(q: String) {
         when (q) {
-            "1080p" -> { maxBitrateBps = 3_800_000; maxFps = 30 }
-            "low-latency" -> { maxBitrateBps = 1_200_000; maxFps = 30 }
+            "1080p" -> { maxBitrateBps = 2_500_000; maxFps = 30 }
+            "low-latency" -> { maxBitrateBps = 1_000_000; maxFps = 30 }
             else -> { maxBitrateBps = AgentConfig.MAX_BITRATE_BPS; maxFps = AgentConfig.CAPTURE_FPS }
         }
         applyBitrate()
@@ -164,10 +175,10 @@ class AgentWebRtcClient(
         val sender = pc?.senders?.firstOrNull { it.track()?.kind() == "video" } ?: return
         try {
             val params = sender.parameters
-            params.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             params.encodings.forEach { enc ->
                 enc.maxBitrateBps = maxBitrateBps
-                enc.minBitrateBps = 300_000
+                enc.minBitrateBps = 250_000
                 enc.maxFramerate = maxFps
             }
             sender.parameters = params

@@ -75,6 +75,15 @@ function saveHostConfig(partial) {
 }
 
 ipcMain.handle('get-device-id', () => getDeviceId());
+ipcMain.handle('get-lan-ip', () => {
+    const ifaces = os.networkInterfaces();
+    for (const k of Object.keys(ifaces)) {
+        for (const a of (ifaces[k] || [])) {
+            if (a.family === 'IPv4' && !a.internal) return a.address;
+        }
+    }
+    return null;
+});
 ipcMain.handle('get-host-config', () => loadHostConfig());
 ipcMain.handle('save-host-config', (_e, partial) => {
     const cfg = saveHostConfig(partial || {});
@@ -234,13 +243,27 @@ ipcMain.handle('adb-provision-agent', async (_e, { serial, fleetKey, serverUrl }
         logs.push((await runAdb(adbBin, ['-s', serial, 'install', '-r', '-g', apkPath], 60000)).trim());
 
         const opCmds = [
-            ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'PROJECT_MEDIA', 'allow'],
-            ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'SYSTEM_ALERT_WINDOW', 'allow'],
-            ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'ACCESS_RESTRICTED_SETTINGS', 'allow'],
-            ['-s', serial, 'shell', 'dumpsys', 'deviceidle', 'whitelist', '+com.streamlink.agent']
+            { name: 'PROJECT_MEDIA', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'PROJECT_MEDIA', 'allow'] },
+            { name: 'SYSTEM_ALERT_WINDOW', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'SYSTEM_ALERT_WINDOW', 'allow'] },
+            { name: 'ACCESS_RESTRICTED_SETTINGS', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'ACCESS_RESTRICTED_SETTINGS', 'allow'] },
+            { name: 'deviceidle whitelist', args: ['-s', serial, 'shell', 'dumpsys', 'deviceidle', 'whitelist', '+com.streamlink.agent'] }
         ];
+        let appOpsRestricted = false;
         for (const cmd of opCmds) {
-            try { await runAdb(adbBin, cmd, 8000); } catch (_) {}
+            try {
+                await runAdb(adbBin, cmd.args, 8000);
+            } catch (opErr) {
+                const msg = (opErr && opErr.message) ? opErr.message : String(opErr);
+                if (msg.includes('MANAGE_APP_OPS_MODES') || msg.includes('SecurityException')) {
+                    appOpsRestricted = true;
+                    logs.push(`Note: ${cmd.name} skipped by Android (${msg.split('\n')[0]}).`);
+                } else {
+                    logs.push(`Note: ${cmd.name} -> ${msg.split('\n')[0]}`);
+                }
+            }
+        }
+        if (appOpsRestricted) {
+            logs.push('Android 14/15 hint: Enable "Disable permission monitoring" in Developer Options to allow automated AppOps grants over ADB.');
         }
 
         // Preserve existing enabled accessibility services and append StreamLink Agent

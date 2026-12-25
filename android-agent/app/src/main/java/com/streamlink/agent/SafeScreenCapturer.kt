@@ -38,6 +38,8 @@ class SafeScreenCapturer(
     private var virtualDisplay: VirtualDisplay? = null
     private var captureSurface: Surface? = null
     @Volatile private var isDisposed = false
+    @Volatile private var minFrameIntervalNs = 30_000_000L
+    private var lastFrameNs = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() { onProjectionStopped() }
@@ -51,6 +53,7 @@ class SafeScreenCapturer(
 
     override fun startCapture(width: Int, height: Int, framerate: Int) {
         if (isDisposed) return
+        minFrameIntervalNs = if (framerate > 0) (850_000_000L / framerate) else 28_000_000L
         val helper = surfaceTextureHelper ?: return
         val mp = mediaProjectionManager?.getMediaProjection(Activity.RESULT_OK, permissionData)
         if (mp == null) {
@@ -67,12 +70,18 @@ class SafeScreenCapturer(
             "StreamLinkAgentCapture", width, height, densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surf, null, null
         )
-        helper.startListening { frame -> capturerObserver?.onFrameCaptured(frame) }
+        helper.startListening { frame ->
+            val now = System.nanoTime()
+            if (now - lastFrameNs < minFrameIntervalNs) return@startListening
+            lastFrameNs = now
+            capturerObserver?.onFrameCaptured(frame)
+        }
         capturerObserver?.onCapturerStarted(true)
     }
 
     override fun changeCaptureFormat(width: Int, height: Int, framerate: Int) {
         if (isDisposed) return
+        minFrameIntervalNs = if (framerate > 0) (850_000_000L / framerate) else 28_000_000L
         val helper = surfaceTextureHelper ?: return
         helper.handler.post {
             if (isDisposed) return@post

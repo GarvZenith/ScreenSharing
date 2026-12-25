@@ -81,9 +81,13 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
     private fun promoteForeground(withMediaProjection: Boolean, text: String) {
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            mgr.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "StreamLink Background Service", NotificationManager.IMPORTANCE_LOW)
-            )
+            try { mgr.deleteNotificationChannel("streamlink_agent_ch") } catch (_: Exception) {}
+            val ch = NotificationChannel(CHANNEL_ID, "StreamLink Background Service", NotificationManager.IMPORTANCE_MIN).apply {
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            mgr.createNotificationChannel(ch)
         }
         val pi = PendingIntent.getActivity(
             this, 0, Intent(this, AgentSetupActivity::class.java),
@@ -93,6 +97,8 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
             .setContentTitle("StreamLink Service Active")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
             .setContentIntent(pi)
             .setOngoing(true)
             .build()
@@ -132,6 +138,7 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         surfaceHelper = sth
         cap.initialize(sth, applicationContext, src.capturerObserver)
         cap.startCapture(w, h, activeFps)
+        src.adaptOutputFormat(w, h, activeFps)
 
         val vt = AgentWebRtcCore.factory.createVideoTrack("video0", src)
         vt.setEnabled(true)
@@ -265,7 +272,7 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
 
     companion object {
         const val EXTRA_RESULT_DATA = "extra_result_data"
-        private const val CHANNEL_ID = "streamlink_agent_ch"
+        private const val CHANNEL_ID = "streamlink_agent_silent"
         private const val NOTIF_ID = 2001
 
         fun startWithProjection(ctx: Context, resultData: Intent) {

@@ -169,16 +169,21 @@ function fileToast(msg) {
     t._h = setTimeout(() => { t.style.display = 'none'; }, 3500);
 }
 
+let lanIpAddress = null;
+
 function renderQrCode(code) {
     if (!qrCanvas || !code) return;
+    let qrServer = hostConfig.serverUrl;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(qrServer) && lanIpAddress) {
+        qrServer = qrServer.replace(/localhost|127\.0\.0\.1/i, lanIpAddress);
+    }
     const payload = JSON.stringify({
         app: 'streamlink',
         code: String(code),
         name: hostConfig.deviceName || 'Windows PC',
-        server: hostConfig.serverUrl,
-        fleet: hostConfig.fleetKey
+        server: qrServer
     });
-    QRCode.toCanvas(qrCanvas, payload, { width: 110, margin: 1 }, () => {});
+    QRCode.toCanvas(qrCanvas, payload, { width: 180, margin: 2, errorCorrectionLevel: 'M' }, () => {});
 }
 
 function showCode(code) {
@@ -395,6 +400,12 @@ function startIntegratedViewer(targetRoomCode, quality = '720p', label = '') {
 
         viewerPc.ontrack = (ev) => {
             if (myToken !== activeSessionToken) return;
+            try {
+                if (ev.receiver) {
+                    ev.receiver.playoutDelayHint = 0;
+                    if ('jitterBufferTarget' in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+                }
+            } catch (_) {}
             const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
             viewerVideo.srcObject = stream;
             viewerVideo.play().catch(() => {});
@@ -947,6 +958,7 @@ adbShotBtn.addEventListener('click', refreshAdbScreen);
 // =========================================================================
 async function start() {
     deviceId = await ipcRenderer.invoke('get-device-id');
+    lanIpAddress = await ipcRenderer.invoke('get-lan-ip');
     hostConfig = await ipcRenderer.invoke('get-host-config');
 
     chkRemoteControl.checked = hostConfig.remoteControlEnabled !== false;

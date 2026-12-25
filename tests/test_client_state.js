@@ -44,4 +44,13 @@ assert.strictEqual(shouldSendMouseMove('Android Host', true), true);
 assert.strictEqual(shouldSendMouseMove('Windows Host', false), true);
 assert.strictEqual(shouldSendMouseMove('Windows Laptop', false), true);
 
+// Regression guard: drainPendingIceCandidates must be declared before initSocket/handleReceiveOffer
+// at DOMContentLoaded scope (not trapped inside initSocket) so handleReceiveOffer can flush queued candidates.
+const fs = require('fs');
+const path = require('path');
+const appSrc = fs.readFileSync(path.join(__dirname, '..', 'client', 'app.js'), 'utf8');
+const drainIdx = appSrc.indexOf('async function drainPendingIceCandidates');
+const initIdx = appSrc.indexOf('async function initSocket');
+assert.ok(drainIdx > 0 && initIdx > 0 && drainIdx < initIdx, 'drainPendingIceCandidates must be in outer scope before initSocket');
+
 console.log('=== ALL WEB CLIENT TESTS PASSED ===');
