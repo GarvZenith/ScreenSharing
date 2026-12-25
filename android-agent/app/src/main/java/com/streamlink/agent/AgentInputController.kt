@@ -14,10 +14,16 @@ class AgentInputController(
     private var lastY = 0f
     private var moved = false
     private var downTime = 0L
+    private var cursorX = screenW / 2f
+    private var cursorY = screenH / 2f
     private var lastScrollTime = 0L
 
     fun handle(e: JSONObject) {
         when (e.optString("type")) {
+            "mousemove_rel" -> {
+                cursorX = (cursorX + e.optDouble("dx", 0.0).toFloat()).coerceIn(0f, maxOf(1f, screenW.toFloat()))
+                cursorY = (cursorY + e.optDouble("dy", 0.0).toFloat()).coerceIn(0f, maxOf(1f, screenH.toFloat()))
+            }
             "mousedown", "touchstart" -> {
                 val x = px(e); val y = py(e)
                 moved = false; startX = x; startY = y; lastX = x; lastY = y
@@ -65,6 +71,17 @@ class AgentInputController(
         }
     }
 
-    private fun px(e: JSONObject) = (e.optDouble("xPercent", 0.0).coerceIn(0.0, 1.0) * screenW).toFloat()
-    private fun py(e: JSONObject) = (e.optDouble("yPercent", 0.0).coerceIn(0.0, 1.0) * screenH).toFloat()
+    private fun px(e: JSONObject): Float {
+        if (!e.has("xPercent")) return cursorX
+        val v = (e.optDouble("xPercent", 0.0).coerceIn(0.0, 1.0) * screenW).toFloat()
+        cursorX = v
+        return v
+    }
+
+    private fun py(e: JSONObject): Float {
+        if (!e.has("yPercent")) return cursorY
+        val v = (e.optDouble("yPercent", 0.0).coerceIn(0.0, 1.0) * screenH).toFloat()
+        cursorY = v
+        return v
+    }
 }
