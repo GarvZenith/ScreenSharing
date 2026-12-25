@@ -1,0 +1,25 @@
+{
+  "name": "streamlink-bg-service",
+  "version": "1.1.0",
+  "description": "StreamLink Headless Windows Background Service for Fleet Auto-Discovery & Unattended Screen Sharing",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.7.4"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.streamlink.windows.service",
+    "productName": "StreamLink Background Service",
+    "win": {
+      "target": ["portable"],
+      "artifactName": "StreamLink-Bg-Service.exe"
+    }
+  }
+}

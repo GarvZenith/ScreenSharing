@@ -38,8 +38,8 @@
             </div>
 
             <div class="connection-status-pill" id="globalStatusPill">
-                <span class="status-dot disconnected" id="statusDot"></span>
-                <span id="statusText">Disconnected</span>
+                <span class="status-dot ready" id="statusDot"></span>
+                <span id="statusText">Ready</span>
             </div>
         </header>
 
@@ -215,7 +215,7 @@
                     <div class="toolbar-drag-handle">::</div>
                     <div class="toolbar-item status-indicator">
                         <span class="pulse-dot active"></span>
-                        <span id="streamStatsText">P2P 60 FPS | 12ms</span>
+                        <span id="streamStatsText">P2P -- FPS | -- ms</span>
                     </div>
                     <div class="toolbar-divider"></div>
                     
@@ -266,6 +266,9 @@
                     <button data-combo="altf4">Close Window (Alt + F4)</button>
                     <button data-combo="esc">Esc</button>
                     <button data-combo="prtsc">Print Screen</button>
+                    <button data-nav="back">◁ Android Back</button>
+                    <button data-nav="home">○ Android Home</button>
+                    <button data-nav="recents">□ Android Recents</button>
                 </div>
             </div>
         </section>

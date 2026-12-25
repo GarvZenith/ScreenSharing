@@ -51,12 +51,36 @@ document.addEventListener('DOMContentLoaded', () => {
     let isHost = false;
     let currentRoomId = null;
     let activeTargetId = null;
+    let remoteHostType = '';
     let selectedQuality = '1080p';
     let isTouchMode = false;
     let keepAliveInterval = null;
     let reconnectTimer = null;
     let fileChannel = null;
     let incomingFile = null;
+    let pendingIceCandidates = [];
+
+    // Distinct Session & Disconnect States (BUG-NEW-004)
+    const SessionState = {
+        IDLE: 'IDLE',
+        CONNECTING: 'CONNECTING',
+        CONNECTED: 'CONNECTED',
+        DISCONNECTING: 'DISCONNECTING',
+        ENDED: 'ENDED'
+    };
+
+    const DisconnectReason = {
+        NONE: 'NONE',
+        LOCAL_USER_DISCONNECT: 'LOCAL_USER_DISCONNECT',
+        REMOTE_HOST_DISCONNECT: 'REMOTE_HOST_DISCONNECT',
+        NETWORK_FAILURE: 'NETWORK_FAILURE',
+        ICE_FAILURE: 'ICE_FAILURE',
+        SIGNALING_FAILURE: 'SIGNALING_FAILURE',
+        TIMEOUT: 'TIMEOUT'
+    };
+
+    let sessionState = SessionState.IDLE;
+    let disconnectReason = DisconnectReason.NONE;
 
     // ICE servers: server (/api/turn) se metered TURN load hote hain (reliable relay).
     // Fallback: STUN + public TURN.
@@ -75,27 +99,42 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Initialize Socket.io Connection
-    function initSocket() {
+    async function initSocket() {
         updateStatus('Connecting...', 'connecting');
 
+        try { await fetch('/health', { cache: 'no-store' }); } catch (_) {}
+
         socket = io({
-            transports: ['websocket', 'polling'],
+            transports: ['polling', 'websocket'],
+            timeout: 45000,
             reconnection: true,
             reconnectionAttempts: Infinity,
-            reconnectionDelay: 1000
+            reconnectionDelay: 1200
+        });
+
+        socket.on('connect_error', () => {
+            if (sessionState === SessionState.IDLE || sessionState === SessionState.ENDED) {
+                updateStatus('Waking server...', 'connecting');
+            }
         });
 
         if (socket.connected) {
-            updateStatus('Connected to Server', 'connected');
+            if (sessionState === SessionState.IDLE || sessionState === SessionState.ENDED) {
+                updateStatus('Ready', 'ready');
+            }
             startKeepAlive();
         }
 
         socket.on('connect', () => {
-            updateStatus('Connected to Server', 'connected');
+            console.log('[Socket] Connected to signaling server.');
+            if (sessionState === SessionState.IDLE || sessionState === SessionState.ENDED) {
+                updateStatus('Ready', 'ready');
+            }
             startKeepAlive();
         });
 
         socket.on('disconnect', () => {
+            console.warn('[Socket] Disconnected from signaling server.');
             updateStatus('Disconnected from Server', 'disconnected');
             stopKeepAlive();
         });
@@ -108,26 +147,47 @@ document.addEventListener('DOMContentLoaded', () => {
             await handleReceiveOffer(offer, senderId);
         });
 
+        async function drainPendingIceCandidates() {
+            if (!peerConnection || !peerConnection.remoteDescription) return;
+            while (pendingIceCandidates.length > 0) {
+                const cand = pendingIceCandidates.shift();
+                try {
+                    await peerConnection.addIceCandidate(new RTCIceCandidate(cand));
+                } catch (e) {
+                    console.warn('[WebRTC] Failed to add queued ICE candidate:', e);
+                }
+            }
+        }
+
         socket.on('signal-answer', async ({ senderId, answer }) => {
             console.log('[WebRTC] Received Answer from', senderId);
             if (peerConnection) {
                 await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+                await drainPendingIceCandidates();
             }
         });
 
         socket.on('signal-ice', async ({ senderId, candidate }) => {
-            if (peerConnection && candidate) {
+            if (!candidate) return;
+            if (peerConnection && peerConnection.remoteDescription && peerConnection.remoteDescription.type) {
                 try {
                     await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
                 } catch (e) {
                     console.error('[WebRTC] Error adding ICE candidate:', e);
                 }
+            } else {
+                console.log('[WebRTC] Queuing ICE candidate (remote description not ready yet)');
+                pendingIceCandidates.push(candidate);
             }
         });
 
-        socket.on('viewer-connected', async ({ viewerId, deviceType }) => {
+        socket.on('viewer-connected', async ({ viewerId, deviceType, quality }) => {
             console.log(`[Host] Remote Controller ${viewerId} (${deviceType}) connected.`);
             activeTargetId = viewerId;
+            if (peerConnection) {
+                try { peerConnection.close(); } catch (e) {}
+                peerConnection = null;
+            }
             createPeerConnection(viewerId);
             
             // Add local screen stream tracks to WebRTC
@@ -137,9 +197,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             }
 
-            // Create DataChannel for Remote Control Input
+            // Create DataChannels for Remote Control Input & File Transfer
             dataChannel = peerConnection.createDataChannel('remote-input', { ordered: true });
             setupDataChannelListeners(dataChannel);
+            fileChannel = peerConnection.createDataChannel('file', { ordered: true });
+            setupFileChannel(fileChannel);
 
             // Create WebRTC Offer
             const offer = await peerConnection.createOffer();
@@ -151,9 +213,22 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
 
+        socket.on('host-reconnecting', ({ timeoutSec }) => {
+            console.log(`[Host] Host temporarily disconnected. Waiting up to ${timeoutSec}s for recovery.`);
+            updateStatus(`Host reconnecting (waiting up to ${timeoutSec}s)...`, 'connecting');
+        });
+
+        socket.on('host-resumed', () => {
+            console.log('[Host] Host reconnected before grace timeout.');
+            if (!isHost && currentRoomId && socket && socket.connected) {
+                updateStatus('Host resumed — reconnecting stream…', 'connecting');
+                socket.emit('join-room', { roomId: currentRoomId, deviceType: getDeviceOS(), quality: selectedQuality }, () => {});
+            }
+        });
+
         socket.on('host-disconnected', () => {
             showError('Host device has ended the screen sharing session.');
-            resetToDashboard();
+            disconnectSession(DisconnectReason.REMOTE_HOST_DISCONNECT);
         });
 
         socket.on('stream-paused', () => {
@@ -319,13 +394,12 @@ document.addEventListener('DOMContentLoaded', () => {
             localStream.getTracks().forEach(track => track.stop());
             localStream = null;
         }
-        if (peerConnection) {
-            peerConnection.close();
-            peerConnection = null;
+        if (socket && socket.connected && currentRoomId) {
+            socket.emit('stop-hosting', { roomId: currentRoomId, reason: 'HOST_STOPPED_SHARING' });
         }
         startHostBtn.classList.remove('hidden');
         hostActivePanel.classList.add('hidden');
-        resetToDashboard();
+        disconnectSession(DisconnectReason.LOCAL_USER_DISCONNECT);
     }
 
     // Copy Code Button
@@ -354,15 +428,23 @@ document.addEventListener('DOMContentLoaded', () => {
         isHost = false;
         connectViewerBtn.disabled = true;
         connectViewerBtn.textContent = attempt > 0 ? 'Retrying...' : 'Connecting...';
+        sessionState = SessionState.CONNECTING;
+        disconnectReason = DisconnectReason.NONE;
+        updateStatus('Connecting to Device...', 'connecting');
 
-        socket.emit('join-room', { roomId: code, deviceType: getDeviceOS() }, (response) => {
+        socket.emit('join-room', { roomId: code, deviceType: getDeviceOS(), quality: selectedQuality }, (response) => {
             if (response && response.success) {
+                sessionState = SessionState.CONNECTED;
                 connectViewerBtn.disabled = false;
                 connectViewerBtn.textContent = 'Connect & Remote Access';
                 currentRoomId = response.roomId;
+                remoteHostType = (response.hostDeviceType || '').toLowerCase();
                 saveDevice(response.roomId, response.hostDeviceName || 'Device');
                 dashboardView.classList.add('hidden');
                 streamView.classList.remove('hidden');
+                resizeCanvas();
+                setTimeout(resizeCanvas, 50);
+                setTimeout(resizeCanvas, 250);
                 updateStatus(`Connected to Remote Screen (${currentRoomId})`, 'connected');
                 return;
             }
@@ -371,8 +453,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 setTimeout(() => connectToRoom(code, attempt + 1), 2500);
                 return;
             }
+            sessionState = SessionState.IDLE;
             connectViewerBtn.disabled = false;
             connectViewerBtn.textContent = 'Connect & Remote Access';
+            updateStatus('Ready', 'ready');
             showError((response && response.error) || 'Failed to join room.');
         });
     }
@@ -416,6 +500,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // WEBRTC PEER CONNECTION PIPELINE
     // =========================================================================
     function createPeerConnection(targetId) {
+        pendingIceCandidates = [];
         peerConnection = new RTCPeerConnection({ iceServers });
 
         peerConnection.onicecandidate = (event) => {
@@ -428,24 +513,35 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         peerConnection.onconnectionstatechange = () => {
-            const state = peerConnection.connectionState;
+            // Guard: If intentional disconnect is in progress or completed, ignore transport close events
+            if (sessionState === SessionState.DISCONNECTING || sessionState === SessionState.ENDED || sessionState === SessionState.IDLE) {
+                console.log(`[WebRTC State] Ignored state change during ${sessionState}`);
+                return;
+            }
+            const state = peerConnection ? peerConnection.connectionState : 'closed';
             console.log('[WebRTC State]', state);
             if (state === 'connected') {
+                sessionState = SessionState.CONNECTED;
                 updateStatus('P2P WebRTC Connected', 'connected');
                 if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+                startStatsMonitor();
             } else if (state === 'failed') {
                 updateStatus('Connection Reconnecting...', 'connecting');
+                stopStatsMonitor();
                 scheduleReconnect(2000);
             } else if (state === 'disconnected') {
                 // 'disconnected' aksar khud recover ho jata hai -> zyada time do.
                 // Turant rejoin mat karo warna reconnect loop banta hai (video black).
                 updateStatus('Network unstable…', 'connecting');
+                stopStatsMonitor();
                 scheduleReconnect(9000);
+            } else if (state === 'closed') {
+                stopStatsMonitor();
             }
         };
 
         peerConnection.ontrack = (event) => {
-            console.log('[WebRTC] Remote track received:', event.track.kind);
+            console.log('[WebRTC] Remote track received:', event.track.kind, event.track.id);
             // Low-latency playback: jitter/playout buffer ~0 -> video turant dikhe
             try {
                 if (event.receiver) {
@@ -453,16 +549,31 @@ document.addEventListener('DOMContentLoaded', () => {
                     if ('jitterBufferTarget' in event.receiver) event.receiver.jitterBufferTarget = 0;
                 }
             } catch (e) {}
-            if (remoteVideo.srcObject !== event.streams[0]) {
-                remoteVideo.srcObject = event.streams[0];
-                // Video hamesha chale isliye MUTED autoplay (browser rule: bina click ke
-                // sound wala video block ho jata hai). Audio sunne ke liye speaker button
-                // ek baar dabao -> wo click gesture se unmute + play kar dega.
-                remoteVideo.muted = true;
-                remoteVideo.volume = 1;
-                remoteVideo.play().catch(() => {});
-                if (toggleAudioBtn) toggleAudioBtn.classList.remove('active');
+
+            let stream = null;
+            if (event.streams && event.streams[0]) {
+                stream = event.streams[0];
+            } else {
+                if (!remoteVideo.srcObject) {
+                    remoteVideo.srcObject = new MediaStream();
+                }
+                stream = remoteVideo.srcObject;
+                if (!stream.getTracks().some(t => t.id === event.track.id)) {
+                    stream.addTrack(event.track);
+                }
             }
+
+            if (remoteVideo.srcObject !== stream) {
+                remoteVideo.srcObject = stream;
+            }
+
+            // Always ensure video track is active and playing (muted for autoplay policy)
+            remoteVideo.muted = true;
+            remoteVideo.volume = 1;
+            remoteVideo.play().catch((err) => {
+                console.warn('[WebRTC] Autoplay pending user interaction:', err);
+            });
+            if (toggleAudioBtn) toggleAudioBtn.classList.remove('active');
         };
 
         peerConnection.ondatachannel = (event) => {
@@ -480,28 +591,110 @@ document.addEventListener('DOMContentLoaded', () => {
     // Agar P2P connection drop ho jaye (network hichki), 2.5s baad room dobara join
     // karke fresh connection banane ki koshish -> freeze na rahe.
     function scheduleReconnect(delay) {
-        if (isHost || !currentRoomId || reconnectTimer) return;
+        if (isHost || !currentRoomId || reconnectTimer || sessionState === SessionState.DISCONNECTING || sessionState === SessionState.ENDED || sessionState === SessionState.IDLE) return;
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
+            if (sessionState === SessionState.DISCONNECTING || sessionState === SessionState.ENDED || sessionState === SessionState.IDLE) return;
             // Agar tab tak connect ho gaya to kuch mat karo (loop se bacho)
             if (peerConnection && peerConnection.connectionState === 'connected') return;
-            if (peerConnection) { try { peerConnection.close(); } catch (e) {} peerConnection = null; }
+            if (peerConnection) {
+                try {
+                    peerConnection.onconnectionstatechange = null;
+                    peerConnection.oniceconnectionstatechange = null;
+                    peerConnection.close();
+                } catch (e) {}
+                peerConnection = null;
+            }
             if (socket && socket.connected) {
                 socket.emit('join-room', { roomId: currentRoomId, deviceType: getDeviceOS() }, () => {});
             }
         }, delay || 3000);
     }
 
+    let statsInterval = null;
+    let lastBytesReceived = 0;
+    let lastStatsTime = 0;
+
+    function startStatsMonitor() {
+        if (statsInterval) clearInterval(statsInterval);
+        statsInterval = setInterval(async () => {
+            if (!peerConnection || peerConnection.connectionState !== 'connected') {
+                stopStatsMonitor();
+                return;
+            }
+            try {
+                const stats = await peerConnection.getStats();
+                let fps = null;
+                let rtt = null;
+                let bitrateMbps = null;
+                let jitterMs = null;
+                let width = null;
+                let height = null;
+                let selectedPairId = null;
+
+                stats.forEach((report) => {
+                    if (report.type === 'transport' && report.selectedCandidatePairId) {
+                        selectedPairId = report.selectedCandidatePairId;
+                    }
+                });
+
+                stats.forEach((report) => {
+                    if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                        if (report.framesPerSecond !== undefined) fps = Math.round(report.framesPerSecond);
+                        if (report.jitter !== undefined) jitterMs = Math.round(report.jitter * 1000);
+                        if (report.frameWidth) width = report.frameWidth;
+                        if (report.frameHeight) height = report.frameHeight;
+
+                        if (lastStatsTime && lastBytesReceived && report.bytesReceived >= lastBytesReceived) {
+                            const dt = (report.timestamp - lastStatsTime) / 1000;
+                            if (dt > 0) {
+                                bitrateMbps = (((report.bytesReceived - lastBytesReceived) * 8) / (dt * 1000000)).toFixed(1);
+                            }
+                        }
+                        lastBytesReceived = report.bytesReceived;
+                        lastStatsTime = report.timestamp;
+                    }
+                    if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+                        if (!selectedPairId || report.id === selectedPairId || report.nominated) {
+                            if (report.currentRoundTripTime !== undefined) {
+                                rtt = Math.round(report.currentRoundTripTime * 1000);
+                            }
+                        }
+                    }
+                });
+
+                if (streamStatsText) {
+                    const resText = (width && height) ? `${width}x${height} | ` : '';
+                    const fpsText = fps !== null ? `${fps} FPS` : '-- FPS';
+                    const rttText = rtt !== null ? `${rtt}ms RTT` : '-- ms';
+                    const bitText = bitrateMbps !== null ? ` | ${bitrateMbps} Mbps` : '';
+                    const jitText = jitterMs !== null ? ` | Jitter: ${jitterMs}ms` : '';
+                    streamStatsText.textContent = `${resText}${fpsText} | ${rttText}${bitText}${jitText}`;
+                }
+            } catch (e) {}
+        }, 1000);
+    }
+
+    function stopStatsMonitor() {
+        if (statsInterval) {
+            clearInterval(statsInterval);
+            statsInterval = null;
+        }
+    }
+
     async function handleReceiveOffer(offer, senderId) {
         createPeerConnection(senderId);
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+        await peerConnection.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
+        if (typeof drainPendingIceCandidates === 'function') {
+            await drainPendingIceCandidates();
+        }
         
         const answer = await peerConnection.createAnswer();
         await peerConnection.setLocalDescription(answer);
 
         socket.emit('signal-answer', {
             targetId: senderId,
-            answer
+            answer: { type: answer.type, sdp: answer.sdp }
         });
     }
 
@@ -531,8 +724,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const clickX = e.clientX - rect.left;
         const clickY = e.clientY - rect.top;
 
-        const videoWidth = remoteVideo.videoWidth || 1920;
-        const videoHeight = remoteVideo.videoHeight || 1080;
+        const videoWidth = remoteVideo.videoWidth || (rect.height > rect.width ? 1080 : 1920);
+        const videoHeight = remoteVideo.videoHeight || (rect.height > rect.width ? 2400 : 1080);
         const containerWidth = rect.width || 1;
         const containerHeight = rect.height || 1;
 
@@ -587,14 +780,30 @@ document.addEventListener('DOMContentLoaded', () => {
     function resizeCanvas() {
         if (!interactionCanvas) return;
         const rect = interactionCanvas.getBoundingClientRect();
-        interactionCanvas.width = rect.width;
-        interactionCanvas.height = rect.height;
+        if (rect.width > 0 && rect.height > 0) {
+            const w = Math.round(rect.width);
+            const h = Math.round(rect.height);
+            if (interactionCanvas.width !== w || interactionCanvas.height !== h) {
+                interactionCanvas.width = w;
+                interactionCanvas.height = h;
+            }
+        }
     }
     window.addEventListener('resize', resizeCanvas);
+    if (remoteVideo) {
+        remoteVideo.addEventListener('loadedmetadata', () => {
+            resizeCanvas();
+            setTimeout(resizeCanvas, 100);
+        });
+        remoteVideo.addEventListener('resize', resizeCanvas);
+    }
     resizeCanvas();
 
     function renderCanvasOverlay() {
-        if (!canvasCtx || !interactionCanvas) return;
+        if (!canvasCtx || !interactionCanvas || interactionCanvas.width === 0) {
+            requestAnimationFrame(renderCanvasOverlay);
+            return;
+        }
         canvasCtx.clearRect(0, 0, interactionCanvas.width, interactionCanvas.height);
 
         // Draw Click Ripples
@@ -610,20 +819,36 @@ document.addEventListener('DOMContentLoaded', () => {
             canvasCtx.stroke();
         }
 
-        // Draw Glowing Laser Pointer Dot
+        // Draw High-Visibility Laser Pointer & Crosshair Cursor
         if (isMouseInside && mouseCanvasX >= 0 && mouseCanvasY >= 0) {
+            // Outer glow circle
             canvasCtx.beginPath();
-            canvasCtx.arc(mouseCanvasX, mouseCanvasY, 10, 0, Math.PI * 2);
-            canvasCtx.fillStyle = 'rgba(0, 242, 254, 0.3)';
+            canvasCtx.arc(mouseCanvasX, mouseCanvasY, 12, 0, Math.PI * 2);
+            canvasCtx.fillStyle = 'rgba(0, 242, 254, 0.25)';
             canvasCtx.fill();
             canvasCtx.strokeStyle = '#00f2fe';
             canvasCtx.lineWidth = 2;
             canvasCtx.stroke();
 
+            // Center precision pin
             canvasCtx.beginPath();
             canvasCtx.arc(mouseCanvasX, mouseCanvasY, 3, 0, Math.PI * 2);
             canvasCtx.fillStyle = '#ffffff';
             canvasCtx.fill();
+
+            // Precision crosshair markers
+            canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            canvasCtx.lineWidth = 1.5;
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(mouseCanvasX - 16, mouseCanvasY);
+            canvasCtx.lineTo(mouseCanvasX - 6, mouseCanvasY);
+            canvasCtx.moveTo(mouseCanvasX + 6, mouseCanvasY);
+            canvasCtx.lineTo(mouseCanvasX + 16, mouseCanvasY);
+            canvasCtx.moveTo(mouseCanvasX, mouseCanvasY - 16);
+            canvasCtx.lineTo(mouseCanvasX, mouseCanvasY - 6);
+            canvasCtx.moveTo(mouseCanvasX, mouseCanvasY + 6);
+            canvasCtx.lineTo(mouseCanvasX, mouseCanvasY + 16);
+            canvasCtx.stroke();
         }
 
         requestAnimationFrame(renderCanvasOverlay);
@@ -632,13 +857,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let pendingMove = null;
     let moveScheduled = false;
+    let isCanvasMouseDown = false;
+    let lastMoveSentTime = 0;
+
     function flushMouseMove() {
         moveScheduled = false;
         if (pendingMove) {
             sendInputEvent('mousemove', pendingMove);
             pendingMove = null;
+            lastMoveSentTime = Date.now();
         }
     }
+
     interactionCanvas.addEventListener('mousemove', (e) => {
         if (isHost) return;
         const rect = interactionCanvas.getBoundingClientRect();
@@ -646,19 +876,25 @@ document.addEventListener('DOMContentLoaded', () => {
         mouseCanvasY = e.clientY - rect.top;
         isMouseInside = true;
 
+        // Android hosts only need move updates while dragging/pressed; Desktop hosts need hover move!
+        const isAndroidHost = remoteHostType.includes('android');
+        if (isAndroidHost && !isCanvasMouseDown) return;
+
         pendingMove = getExactVideoCoordinates(e);
-        if (!moveScheduled) {
+        const now = Date.now();
+        if (!moveScheduled && now - lastMoveSentTime >= 20) {
             moveScheduled = true;
             requestAnimationFrame(flushMouseMove);
         }
     });
 
     interactionCanvas.addEventListener('mouseenter', () => { isMouseInside = true; resizeCanvas(); });
-    interactionCanvas.addEventListener('mouseleave', () => { isMouseInside = false; });
+    interactionCanvas.addEventListener('mouseleave', () => { isMouseInside = false; isCanvasMouseDown = false; });
 
     // Send press + release separately so single clicks AND drags work
     interactionCanvas.addEventListener('mousedown', (e) => {
         if (isHost) return;
+        isCanvasMouseDown = true;
         const rect = interactionCanvas.getBoundingClientRect();
         ripples.push({ x: e.clientX - rect.left, y: e.clientY - rect.top, r: 4, a: 1.0 });
 
@@ -669,6 +905,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     interactionCanvas.addEventListener('mouseup', (e) => {
         if (isHost) return;
+        isCanvasMouseDown = false;
         const coords = getExactVideoCoordinates(e);
         const button = e.button === 0 ? 'left' : (e.button === 2 ? 'right' : 'middle');
         sendInputEvent('mouseup', { ...coords, button });
@@ -678,38 +915,24 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault(); // Prevent default browser context menu
     });
 
-
-    interactionCanvas.addEventListener('contextmenu', (e) => {
-        e.preventDefault(); // Prevent default browser context menu
-    });
-
-
     interactionCanvas.addEventListener('wheel', (e) => {
         if (isHost) return;
         sendInputEvent('scroll', { deltaX: e.deltaX, deltaY: e.deltaY });
     });
 
-    // Touch Event Handling for Android Controllers
+    // Touch Event Handling for Touchscreens (aspect-ratio accurate)
     interactionCanvas.addEventListener('touchstart', (e) => {
         if (isHost || !isTouchMode) return;
         e.preventDefault();
         const touch = e.touches[0];
-        const rect = interactionCanvas.getBoundingClientRect();
-        const xPercent = (touch.clientX - rect.left) / rect.width;
-        const yPercent = (touch.clientY - rect.top) / rect.height;
-
-        sendInputEvent('touchstart', { xPercent, yPercent });
+        sendInputEvent('touchstart', getExactVideoCoordinates(touch));
     });
 
     interactionCanvas.addEventListener('touchmove', (e) => {
         if (isHost || !isTouchMode) return;
         e.preventDefault();
         const touch = e.touches[0];
-        const rect = interactionCanvas.getBoundingClientRect();
-        const xPercent = (touch.clientX - rect.left) / rect.width;
-        const yPercent = (touch.clientY - rect.top) / rect.height;
-
-        sendInputEvent('touchmove', { xPercent, yPercent });
+        sendInputEvent('touchmove', getExactVideoCoordinates(touch));
     });
 
     interactionCanvas.addEventListener('touchend', (e) => {
@@ -717,18 +940,21 @@ document.addEventListener('DOMContentLoaded', () => {
         sendInputEvent('touchend', {});
     });
 
-    // Keyboard: sirf FULLSCREEN me host ko bhejo. Fullscreen ke bahar keyboard local
-    // laptop ko control karega. Fullscreen me Keyboard Lock ki wajah se Alt+Tab, Win
-    // jaise system shortcuts bhi capture hoke host par jaayenge.
+    // Keyboard: stream active hote hi keys host ko bhejo (fullscreen zaruri nahi hai).
+    // StreamContainer / interactionCanvas pe click karne se focus rahega.
     window.addEventListener('keydown', (e) => {
-        if (isHost || !document.fullscreenElement) return;
-        e.preventDefault();
+        if (isHost || streamView.classList.contains('hidden')) return;
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        // Navigation keys ka default browser action roko taaki page scroll na ho
+        if (['Space', 'Backspace', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) || e.key === ' ') {
+            e.preventDefault();
+        }
         sendInputEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey });
     });
 
     window.addEventListener('keyup', (e) => {
-        if (isHost || !document.fullscreenElement) return;
-        e.preventDefault();
+        if (isHost || streamView.classList.contains('hidden')) return;
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
         sendInputEvent('keyup', { key: e.key, code: e.code });
     });
 
@@ -815,7 +1041,7 @@ document.addEventListener('DOMContentLoaded', () => {
     toggleTouchModeBtn.addEventListener('click', () => {
         isTouchMode = !isTouchMode;
         toggleTouchModeBtn.classList.toggle('active', isTouchMode);
-        showError(isTouchMode ? 'Android Touch Mode Enabled' : 'Mouse Precision Mode Enabled');
+        fileToast(isTouchMode ? 'Android Touch Mode Enabled' : 'Mouse Precision Mode Enabled');
     });
 
     // Toolbar show/hide toggle (top center arrow)
@@ -849,8 +1075,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         keyComboMenu.querySelectorAll('button').forEach((btn) => {
             btn.addEventListener('click', () => {
-                const combo = COMBOS[btn.dataset.combo];
-                if (combo) pressCombo(combo);
+                if (btn.dataset.nav) {
+                    sendInputEvent('nav', { action: btn.dataset.nav });
+                } else {
+                    const combo = COMBOS[btn.dataset.combo];
+                    if (combo) pressCombo(combo);
+                }
                 keyComboMenu.classList.add('hidden');
             });
         });
@@ -858,18 +1088,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     disconnectStreamBtn.addEventListener('click', () => {
-        resetToDashboard();
+        disconnectSession(DisconnectReason.LOCAL_USER_DISCONNECT);
     });
 
-    function resetToDashboard() {
+    function disconnectSession(reason = DisconnectReason.LOCAL_USER_DISCONNECT) {
+        console.log(`[Session] Clean session teardown triggered. Reason: ${reason}`);
+        sessionState = SessionState.DISCONNECTING;
+        disconnectReason = reason;
+
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+
+        stopStatsMonitor();
+
+        // 1. Inform signaling server and remote host
+        const leavingRoomId = currentRoomId;
+        if (leavingRoomId && socket && socket.connected) {
+            socket.emit('leave-room', { roomId: leavingRoomId, reason });
+        }
+
+        // 2. Teardown WebRTC peer connection cleanly without triggering error state changes
         if (peerConnection) {
-            peerConnection.close();
+            try {
+                peerConnection.onconnectionstatechange = null;
+                peerConnection.oniceconnectionstatechange = null;
+                peerConnection.onicecandidate = null;
+                peerConnection.ontrack = null;
+                peerConnection.close();
+            } catch (e) {
+                console.warn('[WebRTC] PeerConnection close error:', e);
+            }
             peerConnection = null;
         }
+
+        if (dataChannel) {
+            try { dataChannel.close(); } catch (e) {}
+            dataChannel = null;
+        }
+
+        if (fileChannel) {
+            try { fileChannel.close(); } catch (e) {}
+            fileChannel = null;
+        }
+
+        // 3. Reset UI view
         streamView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
         if (remoteVideo) remoteVideo.srcObject = null;
-        updateStatus('Disconnected', 'disconnected');
+
+        // 4. Update session state to ENDED then IDLE
+        sessionState = SessionState.ENDED;
+        currentRoomId = null;
+
+        setTimeout(() => {
+            sessionState = SessionState.IDLE;
+        }, 150);
+
+        // 5. Update Status Pill: Intended clean state (NOT 🔴 Disconnected)
+        if (reason === DisconnectReason.LOCAL_USER_DISCONNECT) {
+            updateStatus('Ready • Session Ended', 'ready');
+        } else if (reason === DisconnectReason.REMOTE_HOST_DISCONNECT) {
+            updateStatus('Ready • Host Ended Session', 'ready');
+        } else {
+            updateStatus('Ready', 'ready');
+        }
+    }
+
+    // Backwards-compatibility alias
+    function resetToDashboard(reason) {
+        disconnectSession(reason || DisconnectReason.LOCAL_USER_DISCONNECT);
     }
 
     function getDeviceOS() {
@@ -882,10 +1171,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return 'Remote Device';
     }
 
-    // Chrome Remote Desktop jaisa: viewer ka apna local cursor stream (video) ke upar
-    // HIDE, taaki sirf host ki screen ka cursor (video me) dikhe — dono usi ek cursor
-    // ko control karte hain. Toolbar par cursor visible rahe isliye container 'default'.
-    if (interactionCanvas) interactionCanvas.style.cursor = 'crosshair';
+    // Visible high-contrast pointer over stream canvas
+    if (interactionCanvas) interactionCanvas.style.cursor = 'default';
     if (streamContainer) streamContainer.style.cursor = 'default';
 
     // ---- File transfer (viewer <-> host) over 'file' datachannel ----

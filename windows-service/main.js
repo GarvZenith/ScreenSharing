@@ -1,0 +1,207 @@
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, screen, clipboard, dialog } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const osInput = require('./os-input');
+const defaults = require('./config');
+
+const TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAApklEQVR4nGNgGOmAEZ+kxd4f/6lhyQlnDpz2YJWglsXEOISJXpbjMpuJkAJaOwIjBOgN4A6gh++x2TV4QmDEOoCFGEVXQrXIMlxn9TWCaoZGCMAAMT5iYCAtxAY8BEYdMOoAknIBueUBPjA0QoDY/E8OGPAQGHAHkJQIYQBfYiQ1uuAhgK/pTG2AbBdZIUDNRImSBugRCuh2YCRCWjoCm9kD3jUbBQAmYjHvkrut8QAAAABJRU5ErkJggg==';
+
+let workerWin = null;
+let tray = null;
+let isQuitting = false;
+let activeSourceId = null;
+let activeAudioEnabled = true;
+
+function parseArg(prefix) {
+    const found = process.argv.find((a) => a.startsWith(prefix));
+    return found ? found.slice(prefix.length).trim() : null;
+}
+
+const cliShowConfig = process.argv.includes('--configure');
+const cliFleetKey = parseArg('--fleet=');
+const cliServerUrl = parseArg('--server=');
+const cliName = parseArg('--name=');
+
+function getDataFile(name) {
+    return path.join(app.getPath('userData'), name);
+}
+
+function getDeviceId() {
+    const file = getDataFile('service-device-id.json');
+    try {
+        if (fs.existsSync(file)) {
+            const d = JSON.parse(fs.readFileSync(file, 'utf-8'));
+            if (d && /^\d{6}$/.test(String(d.id))) return String(d.id);
+        }
+    } catch (_) {}
+    const id = String(Math.floor(100000 + Math.random() * 900000));
+    try { fs.writeFileSync(file, JSON.stringify({ id })); } catch (_) {}
+    return id;
+}
+
+function loadConfig() {
+    const base = {
+        serverUrl: cliServerUrl || process.env.STREAMLINK_SERVER_URL || defaults.SERVER_URL,
+        fleetKey: (cliFleetKey || process.env.STREAMLINK_FLEET_KEY || defaults.DEFAULT_FLEET_KEY).toUpperCase(),
+        deviceName: cliName || `${os.hostname() || 'Windows'} Service`,
+        audioEnabled: true,
+        clipboardSyncEnabled: true,
+        autoStart: true
+    };
+    try {
+        const p = getDataFile('service-config.json');
+        if (fs.existsSync(p)) {
+            const saved = JSON.parse(fs.readFileSync(p, 'utf-8'));
+            const merged = { ...base, ...saved };
+            if (cliServerUrl || process.env.STREAMLINK_SERVER_URL) merged.serverUrl = base.serverUrl;
+            if (cliFleetKey || process.env.STREAMLINK_FLEET_KEY) merged.fleetKey = base.fleetKey;
+            if (cliName) merged.deviceName = cliName;
+            return merged;
+        }
+    } catch (_) {}
+    return base;
+}
+
+function saveConfig(partial) {
+    const next = { ...loadConfig(), ...partial };
+    if (next.fleetKey) next.fleetKey = String(next.fleetKey).trim().toUpperCase();
+    try {
+        fs.writeFileSync(getDataFile('service-config.json'), JSON.stringify(next, null, 2));
+    } catch (_) {}
+    if (typeof next.autoStart === 'boolean') {
+        try { app.setLoginItemSettings({ openAtLogin: next.autoStart, args: [] }); } catch (_) {}
+    }
+    return next;
+}
+
+ipcMain.handle('svc-get-device-id', () => getDeviceId());
+ipcMain.handle('svc-get-config', () => loadConfig());
+ipcMain.handle('svc-save-config', (_e, partial) => saveConfig(partial || {}));
+
+ipcMain.handle('svc-get-displays', async () => {
+    const displays = screen.getAllDisplays();
+    const primaryId = screen.getPrimaryDisplay().id;
+    let sources = [];
+    try { sources = await desktopCapturer.getSources({ types: ['screen'] }); } catch (_) {}
+    return displays.map((d, idx) => {
+        const match = sources.find((s) => String(s.display_id) === String(d.id)) || sources[idx];
+        const scale = d.scaleFactor || 1;
+        const physW = Math.round(d.size.width * scale);
+        const physH = Math.round(d.size.height * scale);
+        return {
+            index: idx,
+            displayId: String(d.id),
+            sourceId: match ? match.id : null,
+            label: `Display ${idx + 1} (${physW}x${physH})${d.id === primaryId ? ' • Primary' : ''}`,
+            width: physW,
+            height: physH,
+            isPrimary: d.id === primaryId,
+            bounds: { x: Math.round(d.bounds.x * scale), y: Math.round(d.bounds.y * scale), width: physW, height: physH }
+        };
+    });
+});
+
+ipcMain.handle('svc-set-display', (_e, { sourceId, bounds, audioEnabled }) => {
+    if (sourceId) activeSourceId = sourceId;
+    if (typeof audioEnabled === 'boolean') activeAudioEnabled = audioEnabled;
+    if (bounds) osInput.setDisplayBounds(bounds);
+    return true;
+});
+
+ipcMain.handle('svc-read-clipboard', () => {
+    try { return clipboard.readText() || ''; } catch (_) { return ''; }
+});
+ipcMain.handle('svc-write-clipboard', (_e, t) => {
+    try { clipboard.writeText(String(t || '')); return true; } catch (_) { return false; }
+});
+ipcMain.handle('svc-save-file', async (_e, { name, buffer }) => {
+    try {
+        const safeName = path.basename(name || 'received.bin');
+        const outDir = app.getPath('downloads');
+        const dest = path.join(outDir, `${Date.now()}_${safeName}`);
+        fs.writeFileSync(dest, Buffer.from(buffer));
+        return dest;
+    } catch (_) { return null; }
+});
+
+ipcMain.on('svc-inject', (_e, eventData) => osInput.handleEvent(eventData));
+ipcMain.on('svc-hide', () => { if (workerWin && !workerWin.isDestroyed()) workerWin.hide(); });
+ipcMain.on('svc-status', (_e, statusText) => {
+    console.log('[SVC]', statusText);
+    if (tray) tray.setToolTip(`StreamLink Service — ${statusText}`);
+});
+
+function createWorkerWindow() {
+    workerWin = new BrowserWindow({
+        width: 440,
+        height: 540,
+        show: cliShowConfig,
+        skipTaskbar: !cliShowConfig,
+        title: 'StreamLink Background Service',
+        webPreferences: {
+            nodeIntegration: true,
+            contextIsolation: false,
+            backgroundThrottling: false
+        }
+    });
+    workerWin.setMenuBarVisibility(false);
+    workerWin.loadFile(path.join(__dirname, 'worker.html'));
+    workerWin.on('close', (e) => {
+        if (!isQuitting) {
+            e.preventDefault();
+            workerWin.hide();
+        }
+    });
+}
+
+function createTray() {
+    const icon = nativeImage.createFromDataURL(TRAY_ICON);
+    tray = new Tray(icon);
+    tray.setToolTip('StreamLink Background Service (Running)');
+    tray.setContextMenu(Menu.buildFromTemplate([
+        { label: `Service ID: ${getDeviceId()}`, enabled: false },
+        { label: `Fleet Key: ${loadConfig().fleetKey}`, enabled: false },
+        { type: 'separator' },
+        { label: 'Service Settings...', click: () => { if (workerWin) { workerWin.show(); workerWin.focus(); } } },
+        { label: 'Quit Background Service', click: () => {
+            isQuitting = true;
+            if (workerWin && !workerWin.isDestroyed()) workerWin.webContents.send('svc-quitting');
+            setTimeout(() => { try { osInput.destroy(); } catch (_) {} app.quit(); }, 300);
+        }}
+    ]));
+    tray.on('double-click', () => { if (workerWin) { workerWin.show(); workerWin.focus(); } });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+    app.quit();
+} else {
+    app.on('second-instance', () => {
+        if (workerWin) { workerWin.show(); workerWin.focus(); }
+    });
+
+    app.whenReady().then(() => {
+        // Apply auto-start by default on first run
+        const cfg = loadConfig();
+        if (cfg.autoStart && app.isPackaged) {
+            try { app.setLoginItemSettings({ openAtLogin: true }); } catch (_) {}
+        }
+
+        session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
+            try {
+                const sources = await desktopCapturer.getSources({ types: ['screen'] });
+                const chosen = (activeSourceId && sources.find((s) => s.id === activeSourceId)) || sources[0];
+                if (!chosen) return cb({});
+                const resp = { video: chosen };
+                if (activeAudioEnabled) resp.audio = 'loopback';
+                cb(resp);
+            } catch (_) { cb({}); }
+        });
+
+        createWorkerWindow();
+        createTray();
+    });
+}
+
+app.on('window-all-closed', () => {});

@@ -1,67 +1,456 @@
 <!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>StreamLink Host</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: "Segoe UI", system-ui, sans-serif;
-            background: #0f172a;
-            color: #e2e8f0;
-            height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            user-select: none;
-        }
-        .logo { font-size: 18px; font-weight: 600; letter-spacing: 0.5px; color: #38bdf8; margin-bottom: 4px; }
-        .sub { font-size: 13px; color: #94a3b8; margin-bottom: 28px; }
-        .label { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; color: #64748b; margin-bottom: 10px; }
-        .code {
-            font-size: 56px;
-            font-weight: 700;
-            letter-spacing: 12px;
-            color: #f8fafc;
-            background: #1e293b;
-            border: 1px solid #334155;
-            border-radius: 16px;
-            padding: 20px 28px;
-            min-width: 320px;
-            text-align: center;
-        }
-        .code.waiting { color: #475569; letter-spacing: 6px; font-size: 28px; }
-        .hint { font-size: 13px; color: #94a3b8; margin-top: 18px; text-align: center; line-height: 1.6; max-width: 380px; }
-        .status {
-            margin-top: 26px;
-            display: flex; align-items: center; gap: 8px;
-            font-size: 13px; color: #cbd5e1;
-            background: #1e293b; border-radius: 999px; padding: 8px 16px;
-        }
-        .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; }
-        .dot.ok { background: #22c55e; }
-        .dot.err { background: #ef4444; }
-        .server { position: fixed; bottom: 12px; font-size: 11px; color: #475569; }
-    </style>
+  <meta charset="UTF-8" />
+  <title>StreamLink Pro — Desktop Suite</title>
+  <style>
+    :root {
+      --bg: #090e1a;
+      --sidebar: #0e1526;
+      --card: #131d33;
+      --card-hover: #182542;
+      --border: #23314d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      user-select: none;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 235px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 14px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 8px 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 16px; color: #fff;
+    }
+    .brand-title { font-size: 16px; font-weight: 700; color: #f8fafc; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+
+    .nav-btn {
+      display: flex; align-items: center; gap: 10px;
+      width: 100%; padding: 10px 12px; margin-bottom: 5px;
+      background: transparent; border: 1px solid transparent; border-radius: 10px;
+      color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer;
+      text-align: left; transition: all 0.15s;
+    }
+    .nav-btn:hover { background: rgba(56,189,248,0.08); color: #e2e8f0; }
+    .nav-btn.active {
+      background: rgba(37,99,235,0.2);
+      border-color: rgba(56,189,248,0.35);
+      color: #fff;
+    }
+    .nav-badge {
+      margin-left: auto; background: #1e293b; color: var(--accent);
+      font-size: 11px; padding: 2px 7px; border-radius: 999px;
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .status-pill {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; background: #131d33;
+      border: 1px solid var(--border); border-radius: 10px;
+      font-size: 12px; color: var(--text); margin-bottom: 8px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); flex-shrink: 0; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.ready { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+    .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+    /* Main Workspace */
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      height: 58px;
+      padding: 0 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(14,21,38,0.85);
+      flex-shrink: 0;
+    }
+    .topbar-title { font-size: 16px; font-weight: 700; }
+    .topbar-meta { font-size: 12px; color: var(--muted); display: flex; gap: 14px; align-items: center; }
+    .fleet-chip {
+      background: #172542; border: 1px solid #2b416c; color: var(--accent);
+      padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 22px 28px;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+    .quick-connect {
+      display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+    }
+    input[type="text"], select {
+      background: #0b1222; color: #f8fafc;
+      border: 1px solid #304264; border-radius: 9px;
+      padding: 9px 12px; font-size: 13px; outline: none;
+    }
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+
+    .btn {
+      border: none; border-radius: 9px; padding: 9px 15px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      transition: background 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #1a253d; color: #e2e8f0; border: 1px solid #304264; }
+    .btn-outline:hover { background: #243354; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-danger:hover { background: #b91c1c; }
+    .btn-success { background: #16a34a; color: #fff; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; }
+
+    /* Fleet Device Grid */
+    .fleet-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .dev-card {
+      background: #10192e;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s, transform 0.12s;
+    }
+    .dev-card:hover { border-color: #38bdf8; }
+    .dev-card.offline { opacity: 0.65; }
+    .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .dev-name { font-size: 15px; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dev-role {
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      padding: 3px 8px; border-radius: 999px; background: #1e293b; color: #93c5fd;
+    }
+    .dev-meta { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+    .dev-foot { display: flex; gap: 8px; margin-top: 4px; }
+
+    /* Integrated Viewer */
+    .viewer-shell {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 102px);
+      gap: 10px;
+    }
+    .viewer-bar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 8px 12px;
+    }
+    .viewer-stage {
+      flex: 1;
+      position: relative;
+      background: #050811;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    #viewerVideo {
+      width: 100%; height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: block;
+    }
+    #viewerCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%; height: 100%;
+      cursor: crosshair;
+      outline: none;
+    }
+    .viewer-placeholder {
+      position: absolute; text-align: center; pointer-events: none; color: var(--muted);
+    }
+
+    /* Host / Share card */
+    .pair-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+    .big-code { font-size: 42px; font-weight: 800; letter-spacing: 7px; font-family: Consolas, monospace; color: #f8fafc; }
+    .qr-box { background: #fff; padding: 8px; border-radius: 10px; display: inline-flex; }
+    .field-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 13px; }
+
+    /* ADB Provisioner */
+    .adb-layout { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px; }
+    .adb-preview-box {
+      background: #050811; border: 1px solid var(--border); border-radius: 12px;
+      min-height: 360px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 10px; gap: 10px;
+    }
+    #adbPreviewImg {
+      max-width: 100%; max-height: 380px; border-radius: 8px; cursor: pointer; display: none;
+    }
+    .log-box {
+      background: #060a14; border: 1px solid #1e293b; border-radius: 10px;
+      padding: 10px; font-family: Consolas, monospace; font-size: 11px; color: #93c5fd;
+      max-height: 180px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .switch-label { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  </style>
 </head>
 <body>
-    <div class="logo">StreamLink Host</div>
-    <div class="sub">Screen share ho rahi hai — neeche wala code teacher ko bhejein</div>
-
-    <div class="label">Aapka Pairing Code</div>
-    <div class="code waiting" id="code">Connecting…</div>
-
-    <div class="hint" id="hint">Server se connect ho raha hai. Ek baar code aa jaye to WhatsApp par teacher ko bhej dein. Yeh window band mat karein.</div>
-
-    <div class="status">
-        <span class="dot" id="dot"></span>
-        <span id="statusText">Starting…</span>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">SL</div>
+      <div>
+        <div class="brand-title">StreamLink Pro</div>
+        <div class="brand-sub">Desktop Suite v1.1</div>
+      </div>
     </div>
 
-    <div class="server" id="serverLabel"></div>
+    <button class="nav-btn active" data-tab="fleet">My Fleet Devices <span id="fleetCountBadge" class="nav-badge">0</span></button>
+    <button class="nav-btn" data-tab="viewer">Remote Screen Viewer</button>
+    <button class="nav-btn" data-tab="host">Share This PC (Host)</button>
+    <button class="nav-btn" data-tab="adb">Dead-Screen USB Tool</button>
+    <button class="nav-btn" data-tab="settings">Fleet &amp; Server Settings</button>
 
-    <script src="host.js"></script>
+    <div class="sidebar-foot">
+      <div class="status-pill">
+        <span id="dot" class="dot"></span>
+        <span id="statusText" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Connecting...</span>
+      </div>
+      <div id="hostStatsText" class="muted" style="font-family:monospace;font-size:11px;">Ready • Waiting</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div id="pageTitle" class="topbar-title">My Fleet Devices</div>
+      <div class="topbar-meta">
+        <span id="topFleetBadge" class="fleet-chip">FLEET: STREAMLINK-HOME</span>
+        <span id="serverLabel">https://streamlink-server.onrender.com</span>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- TAB 1: FLEET DEVICES -->
+      <section id="tab-fleet" class="tab-pane active">
+        <div class="card">
+          <div class="card-title">
+            <span>Quick Connect Any Device (Code or Auto-Detected Fleet)</span>
+            <button id="refreshFleetBtn" class="btn btn-outline btn-sm">Refresh Fleet</button>
+          </div>
+          <div class="quick-connect">
+            <input id="quickCodeInput" type="text" maxlength="6" placeholder="Enter 6-digit code (e.g. 411667)" style="width:230px;font-family:Consolas,monospace;letter-spacing:2px;" />
+            <select id="viewerQualitySelect">
+              <option value="1080p">1080p Smooth HD</option>
+              <option value="720p" selected>720p Balanced</option>
+              <option value="low-latency">Low Latency Fast</option>
+            </select>
+            <button id="quickConnectBtn" class="btn btn-primary">Connect &amp; Control</button>
+            <button id="openViewerBtn" class="btn btn-outline">Open Web Viewer</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Auto-Detected Devices on Your Fleet</span>
+            <span class="muted">Install StreamLink Main App or Background Service with the same Fleet Key on any device.</span>
+          </div>
+          <div id="fleetGrid" class="fleet-grid">
+            <div class="muted">Waiting for devices in your Fleet...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: INTEGRATED VIEWER -->
+      <section id="tab-viewer" class="tab-pane">
+        <div class="viewer-shell">
+          <div class="viewer-bar">
+            <span id="viewerBadge" class="status-pill" style="margin:0;"><span id="viewerDot" class="dot ready"></span><span id="viewerStatusLabel">Ready • No Session</span></span>
+            <span id="viewerStatsLabel" class="muted" style="font-family:monospace;">-- FPS | -- ms</span>
+            <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="vToggleTouchBtn" class="btn btn-outline btn-sm">Mode: Mouse</button>
+              <button id="vMuteBtn" class="btn btn-outline btn-sm">Audio: On</button>
+              <select id="vShortcutSelect" style="padding:5px 8px;font-size:12px;">
+                <option value="">Quick Keys...</option>
+                <option value="win">Start Menu (Win)</option>
+                <option value="alttab">Alt + Tab</option>
+                <option value="taskmgr">Ctrl + Shift + Esc</option>
+                <option value="android_back">Android Back</option>
+                <option value="android_home">Android Home</option>
+                <option value="android_recents">Android Recents</option>
+              </select>
+              <button id="vFullscreenBtn" class="btn btn-outline btn-sm">Fullscreen</button>
+              <button id="vDisconnectBtn" class="btn btn-danger btn-sm">Disconnect</button>
+            </div>
+          </div>
+          <div id="viewerStage" class="viewer-stage">
+            <video id="viewerVideo" autoplay playsinline></video>
+            <canvas id="viewerCanvas" tabindex="0"></canvas>
+            <div id="viewerEmptyHint" class="viewer-placeholder">
+              <div style="font-size:15px;font-weight:700;color:#cbd5e1;margin-bottom:6px;">No Active Remote Session</div>
+              <div>Select an online Windows PC, Second Laptop, or Android Phone from <b>My Fleet Devices</b>.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HOST THIS PC -->
+      <section id="tab-host" class="tab-pane">
+        <div class="card">
+          <div class="pair-row">
+            <div>
+              <div class="muted" style="text-transform:uppercase;letter-spacing:1.3px;font-size:11px;">This PC's Permanent Code</div>
+              <div id="code" class="big-code">------</div>
+              <div id="hint" class="muted">Connecting to server...</div>
+            </div>
+            <div class="qr-box"><canvas id="qrCanvas" width="110" height="110"></canvas></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Host Controls &amp; Display</span></div>
+          <div class="field-row">
+            <span>Capture Display</span>
+            <select id="displaySelect"></select>
+          </div>
+          <div class="field-row">
+            <label class="switch-label"><input id="chkRemoteControl" type="checkbox" checked /> Allow remote mouse &amp; keyboard control</label>
+          </div>
+          <div class="field-row">
+            <label class="switch-label"><input id="chkAudio" type="checkbox" checked /> Share desktop system audio</label>
+          </div>
+          <div class="field-row">
+            <label class="switch-label"><input id="chkClipboard" type="checkbox" checked /> Two-way clipboard sync</label>
+          </div>
+          <div style="display:flex;gap:10px;margin-top:14px;">
+            <button id="toggleShareBtn" class="btn btn-danger" style="flex:1;">Stop Sharing</button>
+            <button id="copyCodeBtn" class="btn btn-outline">Copy Code</button>
+            <button id="reshareHostBtn" class="btn btn-outline">Refresh Capture</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: USB / DEAD-SCREEN ADB PROVISIONER -->
+      <section id="tab-adb" class="tab-pane">
+        <div class="card">
+          <div class="card-title">
+            <span>Dead-Screen Phone Setup &amp; USB Background Service Installer</span>
+            <button id="adbScanBtn" class="btn btn-primary btn-sm">Scan USB Devices</button>
+          </div>
+          <p class="muted">Plug in an Android phone (with USB Debugging enabled) via USB to silently install the <b>StreamLink Background Agent</b>, grant permissions, apply your Fleet Key, and mirror/tap its screen without touching the damaged touchscreen.</p>
+        </div>
+
+        <div class="adb-layout">
+          <div>
+            <div class="card">
+              <div class="card-title"><span>Connected USB Devices</span></div>
+              <div id="adbDeviceList" class="muted">Click "Scan USB Devices" to detect connected Android phones.</div>
+            </div>
+            <div class="card">
+              <div class="card-title"><span>Provisioning Log</span></div>
+              <div id="adbLogBox" class="log-box">Ready. Make sure USB Debugging was authorized on the device or use a USB OTG mouse + HDMI if debugging was never enabled.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>USB Screen Mirror &amp; Clicker</span>
+              <button id="adbShotBtn" class="btn btn-outline btn-sm">Capture Screen</button>
+            </div>
+            <div class="adb-preview-box">
+              <img id="adbPreviewImg" alt="USB Phone Screen" />
+              <div id="adbPreviewHint" class="muted">Click Capture Screen to view &amp; tap a USB-connected phone (click directly on image to tap phone).</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-outline btn-sm adb-key" data-key="26">Power</button>
+                <button class="btn btn-outline btn-sm adb-key" data-key="3">Home</button>
+                <button class="btn btn-outline btn-sm adb-key" data-key="4">Back</button>
+                <button class="btn btn-outline btn-sm adb-key" data-key="187">Recents</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS -->
+      <section id="tab-settings" class="tab-pane">
+        <div class="card">
+          <div class="card-title"><span>Fleet Identity &amp; Signaling Server</span></div>
+          <div class="field-row">
+            <span>Shared Fleet Key (Use identical key on all 4 apps/services)</span>
+            <input id="fleetKeyInput" type="text" placeholder="STREAMLINK-HOME" style="width:260px;text-transform:uppercase;font-family:Consolas,monospace;" />
+          </div>
+          <div class="field-row">
+            <span>This PC Name</span>
+            <input id="deviceNameInput" type="text" placeholder="My Primary Laptop" style="width:260px;" />
+          </div>
+          <div class="field-row">
+            <span>Signaling Server URL</span>
+            <input id="serverUrlInput" type="text" placeholder="https://streamlink-server.onrender.com" style="width:320px;" />
+          </div>
+          <div style="display:flex;gap:10px;margin-top:14px;">
+            <button id="applyServerBtn" class="btn btn-primary">Save Settings &amp; Reconnect Fleet</button>
+            <button id="resetCloudBtn" class="btn btn-outline">Use Cloud Server</button>
+            <button id="useLocalBtn" class="btn btn-outline">Use Localhost:3000</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="host.js"></script>
 </body>
 </html>

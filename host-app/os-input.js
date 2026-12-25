@@ -1,6 +1,6 @@
 const { spawn } = require('child_process');
 
-// Map non-printable browser keys to Windows SendKeys tokens
+// Map non-printable browser/mobile keys to Windows SendKeys tokens
 const KEY_MAP = {
     Enter: '{ENTER}', Backspace: '{BACKSPACE}', Tab: '{TAB}', Escape: '{ESC}',
     Delete: '{DELETE}', Insert: '{INSERT}', Home: '{HOME}', End: '{END}',
@@ -11,14 +11,14 @@ const KEY_MAP = {
 };
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'CapsLock', 'ContextMenu']);
 
-// Browser KeyboardEvent.code -> Windows Virtual-Key code (real key press injection)
+// Browser KeyboardEvent.code / Mobile key names -> Windows Virtual-Key code
 const VK = {
     KeyA:0x41,KeyB:0x42,KeyC:0x43,KeyD:0x44,KeyE:0x45,KeyF:0x46,KeyG:0x47,KeyH:0x48,
     KeyI:0x49,KeyJ:0x4A,KeyK:0x4B,KeyL:0x4C,KeyM:0x4D,KeyN:0x4E,KeyO:0x4F,KeyP:0x50,
     KeyQ:0x51,KeyR:0x52,KeyS:0x53,KeyT:0x54,KeyU:0x55,KeyV:0x56,KeyW:0x57,KeyX:0x58,
     KeyY:0x59,KeyZ:0x5A,
-    Digit0:0x30,Digit1:0x31,Digit2:0x32,Digit3:0x33,Digit4:0x34,Digit5:0x35,Digit6:0x36,
-    Digit7:0x37,Digit8:0x38,Digit9:0x39,
+    Digit0:0x30,Digit1:0x31,Digit2:0x32,Digit3:0x33,Digit4:0x34,Digit5:0x35,
+    Digit6:0x36,Digit7:0x37,Digit8:0x38,Digit9:0x39,
     Enter:0x0D,NumpadEnter:0x0D,Escape:0x1B,Backspace:0x08,Tab:0x09,Space:0x20,
     Minus:0xBD,Equal:0xBB,BracketLeft:0xDB,BracketRight:0xDD,Backslash:0xDC,
     Semicolon:0xBA,Quote:0xDE,Backquote:0xC0,Comma:0xBC,Period:0xBE,Slash:0xBF,
@@ -28,24 +28,23 @@ const VK = {
     AltLeft:0xA4,AltRight:0xA5,MetaLeft:0x5B,MetaRight:0x5C,
     ArrowLeft:0x25,ArrowUp:0x26,ArrowRight:0x27,ArrowDown:0x28,
     Insert:0x2D,Delete:0x2E,Home:0x24,End:0x23,PageUp:0x21,PageDown:0x22,
-    Numpad0:0x60,Numpad1:0x61,Numpad2:0x62,Numpad3:0x63,Numpad4:0x64,Numpad5:0x65,
-    Numpad6:0x66,Numpad7:0x67,Numpad8:0x68,Numpad9:0x69,
+    Numpad0:0x60,Numpad1:0x61,Numpad2:0x62,Numpad3:0x63,Numpad4:0x64,
+    Numpad5:0x65,Numpad6:0x66,Numpad7:0x67,Numpad8:0x68,Numpad9:0x69,
     NumpadAdd:0x6B,NumpadSubtract:0x6D,NumpadMultiply:0x6A,NumpadDivide:0x6F,NumpadDecimal:0x6E,
     PrintScreen:0x2C,ContextMenu:0x5D
 };
-// Keys that need the EXTENDEDKEY flag for correct behaviour
+
 const EXTENDED = new Set([
     'ControlRight','AltRight','ArrowLeft','ArrowUp','ArrowRight','ArrowDown',
     'Insert','Delete','Home','End','PageUp','PageDown','MetaLeft','MetaRight',
     'NumpadDivide','NumpadEnter','PrintScreen','ContextMenu'
 ]);
 
-// Convert a browser keydown event into a SendKeys string (or null to skip)
 function buildSendKeys(d) {
     if (!d || !d.key || MODIFIER_KEYS.has(d.key)) return null;
     let base;
     if (d.key.length === 1) {
-        base = d.key.replace(/([+^%~(){}\[\]])/g, '{$1}'); // escape SendKeys specials
+        base = d.key.replace(/([+^%~(){}\[\]])/g, '{$1}');
     } else if (KEY_MAP[d.key]) {
         base = KEY_MAP[d.key];
     } else {
@@ -54,7 +53,7 @@ function buildSendKeys(d) {
     let prefix = '';
     if (d.ctrlKey) prefix += '^';
     if (d.altKey) prefix += '%';
-    if (d.shiftKey && d.key.length !== 1) prefix += '+'; // single chars already carry shift
+    if (d.shiftKey && d.key.length !== 1) prefix += '+';
     return prefix + base;
 }
 
@@ -62,10 +61,48 @@ function num(v) {
     return (typeof v === 'number' && isFinite(v)) ? v : '';
 }
 
+function mapCoordsToBounds(xPercent, yPercent, bounds) {
+    const xPct = Math.max(0, Math.min(1, Number(xPercent) || 0));
+    const yPct = Math.max(0, Math.min(1, Number(yPercent) || 0));
+    const b = bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+    return {
+        x: Math.round(b.x + xPct * Math.max(1, b.width - 1)),
+        y: Math.round(b.y + yPct * Math.max(1, b.height - 1))
+    };
+}
+
+function clampRelativeDelta(v, limit = 500) {
+    const n = Math.round(Number(v) || 0);
+    return Math.max(-limit, Math.min(limit, n));
+}
+
 class OSInputController {
-    constructor() {
+    constructor(options = {}) {
         this.ps = null;
-        if (process.platform === 'win32') this.initPowerShell();
+        this.displayBounds = null; // { x, y, width, height } in physical pixels
+        this.enabled = true;
+        if (process.platform === 'win32' && !options.noSpawn) {
+            this.initPowerShell();
+        }
+    }
+
+    setEnabled(flag) {
+        this.enabled = Boolean(flag);
+    }
+
+    setDisplayBounds(bounds) {
+        if (bounds && bounds.width > 0 && bounds.height > 0) {
+            this.displayBounds = {
+                x: Math.round(bounds.x || 0),
+                y: Math.round(bounds.y || 0),
+                width: Math.round(bounds.width),
+                height: Math.round(bounds.height)
+            };
+            this._write(`bounds;${this.displayBounds.x};${this.displayBounds.y};${this.displayBounds.width};${this.displayBounds.height}`);
+        } else {
+            this.displayBounds = null;
+            this._write('bounds;;;;');
+        }
     }
 
     initPowerShell() {
@@ -75,15 +112,79 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct POINT { public int X; public int Y; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public uint mouseData;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct KEYBDINPUT {
+    public ushort wVk;
+    public ushort wScan;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct INPUTUNION {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct INPUT {
+    public uint type;
+    public INPUTUNION U;
+    public static int Size { get { return Marshal.SizeOf(typeof(INPUT)); } }
+}
+
 public class WinInput {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, int extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+
+    public static void SendUnicodeString(string s) {
+        if (string.IsNullOrEmpty(s)) return;
+        foreach (char c in s) {
+            if (c == '\\r') continue;
+            if (c == '\\n') {
+                keybd_event(0x0D, 0, 0, UIntPtr.Zero);
+                keybd_event(0x0D, 0, 2, UIntPtr.Zero);
+                continue;
+            }
+            INPUT[] inputs = new INPUT[2];
+            inputs[0].type = 1; // INPUT_KEYBOARD
+            inputs[0].U.ki.wVk = 0;
+            inputs[0].U.ki.wScan = (ushort)c;
+            inputs[0].U.ki.dwFlags = 0x0004; // KEYEVENTF_UNICODE
+
+            inputs[1].type = 1;
+            inputs[1].U.ki.wVk = 0;
+            inputs[1].U.ki.wScan = (ushort)c;
+            inputs[1].U.ki.dwFlags = 0x0004 | 0x0002; // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+
+            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+    }
 }
 "@
 [WinInput]::SetProcessDPIAware()
+
+$dispX = 0; $dispY = 0; $dispW = 0; $dispH = 0
 
 while ($true) {
     $line = [Console]::ReadLine()
@@ -92,6 +193,23 @@ while ($true) {
     $parts = $line.Split(';')
     $cmd = $parts[0]
 
+    if ($cmd -eq 'bounds') {
+        if ($parts.Length -ge 5 -and $parts[3] -ne '' -and $parts[4] -ne '') {
+            $dispX = [int]$parts[1]; $dispY = [int]$parts[2]
+            $dispW = [int]$parts[3]; $dispH = [int]$parts[4]
+        } else {
+            $dispX = 0; $dispY = 0; $dispW = 0; $dispH = 0
+        }
+        continue
+    }
+    if ($cmd -eq 'txt') {
+        try {
+            $bytes = [Convert]::FromBase64String($parts[1])
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+            [WinInput]::SendUnicodeString($text)
+        } catch {}
+        continue
+    }
     if ($cmd -eq 'key') {
         $txt = [string]::Join(';', $parts[1..($parts.Length - 1)])
         try { [System.Windows.Forms.SendKeys]::SendWait($txt) } catch {}
@@ -99,7 +217,28 @@ while ($true) {
     }
     if ($cmd -eq 'scroll') {
         $amt = [int]$parts[1]
-        [WinInput]::mouse_event(0x0800, 0, 0, $amt, 0)
+        if ($amt -ne 0) { [WinInput]::mouse_event(0x0800, 0, 0, $amt, 0) }
+        if ($parts.Length -gt 2 -and $parts[2] -ne '') {
+            $hamt = [int]$parts[2]
+            if ($hamt -ne 0) { [WinInput]::mouse_event(0x01000, 0, 0, $hamt, 0) }
+        }
+        continue
+    }
+    if ($cmd -eq 'rel') {
+        $dx = [int]$parts[1]; $dy = [int]$parts[2]
+        $rawMode = ($parts.Length -gt 3 -and $parts[3] -eq '1')
+        if ($rawMode) {
+            [WinInput]::mouse_event(0x0001, [uint32]$dx, [uint32]$dy, 0, 0)
+        } else {
+            $pt = New-Object POINT
+            if ([WinInput]::GetCursorPos([ref]$pt)) {
+                $w = if ($dispW -gt 0) { $dispW } else { [WinInput]::GetSystemMetrics(0) }
+                $h = if ($dispH -gt 0) { $dispH } else { [WinInput]::GetSystemMetrics(1) }
+                $nx = [Math]::Max($dispX, [Math]::Min($dispX + $w - 1, $pt.X + $dx))
+                $ny = [Math]::Max($dispY, [Math]::Min($dispY + $h - 1, $pt.Y + $dy))
+                [WinInput]::SetCursorPos($nx, $ny)
+            }
+        }
         continue
     }
     if ($cmd -eq 'kd') {
@@ -112,30 +251,37 @@ while ($true) {
     }
     if ($parts.Length -lt 3) { continue }
 
-    # Optional cursor move (empty coords = act at current position, e.g. touchend)
     if ($parts[1] -ne '' -and $parts[2] -ne '') {
-        $w = [WinInput]::GetSystemMetrics(0)
-        $h = [WinInput]::GetSystemMetrics(1)
-        $targetX = [int]($w * [double]$parts[1])
-        $targetY = [int]($h * [double]$parts[2])
+        $w = if ($dispW -gt 0) { $dispW } else { [WinInput]::GetSystemMetrics(0) }
+        $h = if ($dispH -gt 0) { $dispH } else { [WinInput]::GetSystemMetrics(1) }
+        $targetX = $dispX + [int]($w * [double]$parts[1])
+        $targetY = $dispY + [int]($h * [double]$parts[2])
         [WinInput]::SetCursorPos($targetX, $targetY)
     }
 
     $btn = if ($parts.Length -gt 3) { $parts[3] } else { 'left' }
 
     if ($cmd -eq 'click') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0); Start-Sleep -Milliseconds 20; [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) }
-        else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 20; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) }
+        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0020, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0040, 0, 0, 0, 0) }
+        else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
+    } elseif ($cmd -eq 'dblclick') {
+        [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 12; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0)
+        Start-Sleep -Milliseconds 35
+        [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 12; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0)
     } elseif ($cmd -eq 'down') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0) } else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0) }
+        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0020, 0, 0, 0, 0) }
+        else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0) }
     } elseif ($cmd -eq 'up') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) } else { [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) }
+        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0040, 0, 0, 0, 0) }
+        else { [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
     }
 }
 `;
-
         try {
-            this.ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript]);
+            this.ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true });
             this.ps.stderr.on('data', (d) => console.error('[OSInput PowerShell Warning]:', d.toString()));
             this.ps.on('exit', () => {
                 console.log('[-] OSInput PowerShell process closed.');
@@ -151,16 +297,32 @@ while ($true) {
     }
 
     move(x, y) { this._write(`move;${num(x)};${num(y)}`); }
+    moveRelative(dx, dy, raw = false) {
+        const cx = clampRelativeDelta(dx);
+        const cy = clampRelativeDelta(dy);
+        if (cx !== 0 || cy !== 0) this._write(`rel;${cx};${cy};${raw ? 1 : 0}`);
+    }
     click(x, y, button = 'left') { this._write(`click;${num(x)};${num(y)};${button}`); }
+    dblclick(x, y) { this._write(`dblclick;${num(x)};${num(y)};left`); }
     down(x, y, button = 'left') { this._write(`down;${num(x)};${num(y)};${button}`); }
     up(x, y, button = 'left') { this._write(`up;${num(x)};${num(y)};${button}`); }
-    scroll(amount) { this._write(`scroll;${Math.round(amount)}`); }
+    scroll(amountY, amountX = 0) { this._write(`scroll;${Math.round(amountY)};${Math.round(amountX)}`); }
     key(sendKeysStr) { if (sendKeysStr) this._write(`key;${sendKeysStr}`); }
+    typeText(text) {
+        if (typeof text !== 'string' || !text.length) return;
+        const b64 = Buffer.from(text, 'utf8').toString('base64');
+        this._write(`txt;${b64}`);
+    }
 
     keyDown(code) { const vk = VK[code]; if (vk === undefined) return; this._write(`kd;${vk};${EXTENDED.has(code) ? 1 : 0}`); }
     keyUp(code) { const vk = VK[code]; if (vk === undefined) return; this._write(`ku;${vk};${EXTENDED.has(code) ? 1 : 0}`); }
 
-    // Run a one-off PowerShell command (used for cursor hide/show)
+    keyCombo(codes) {
+        if (!Array.isArray(codes) || !codes.length) return;
+        codes.forEach((c) => this.keyDown(c));
+        [...codes].reverse().forEach((c) => this.keyUp(c));
+    }
+
     _runPS(script) {
         if (process.platform !== 'win32') return;
         try {
@@ -171,7 +333,6 @@ while ($true) {
         }
     }
 
-    // Make the host's system cursor invisible (all standard cursor types).
     hideCursor() {
         this._runPS(`
 Add-Type -Name CurH -Namespace Win -MemberDefinition @"
@@ -190,7 +351,6 @@ foreach($id in $ids){
 `);
     }
 
-    // Restore all default system cursors (reloads them from Windows settings).
     showCursor() {
         this._runPS(`
 Add-Type -Name CurS -Namespace Win2 -MemberDefinition @"
@@ -200,15 +360,18 @@ Add-Type -Name CurS -Namespace Win2 -MemberDefinition @"
 `);
     }
 
-    // Single entry point: routes any remote input event to the host OS
     handleEvent(d) {
-        if (!d || !d.type) return;
+        if (!this.enabled || !d || !d.type) return;
         switch (d.type) {
             case 'mousemove':
             case 'touchmove':
                 this.move(d.xPercent, d.yPercent); break;
+            case 'mousemove_rel':
+                this.moveRelative(d.dx, d.dy, Boolean(d.raw)); break;
             case 'click':
                 this.click(d.xPercent, d.yPercent, d.button || 'left'); break;
+            case 'dblclick':
+                this.dblclick(d.xPercent, d.yPercent); break;
             case 'mousedown':
             case 'touchstart':
                 this.down(d.xPercent, d.yPercent, d.button || 'left'); break;
@@ -216,13 +379,46 @@ Add-Type -Name CurS -Namespace Win2 -MemberDefinition @"
             case 'touchend':
                 this.up(d.xPercent, d.yPercent, d.button || 'left'); break;
             case 'scroll':
-                this.scroll(Math.max(-600, Math.min(600, -(d.deltaY || 0)))); break;
+                this.scroll(
+                    Math.max(-600, Math.min(600, -(d.deltaY || 0))),
+                    Math.max(-600, Math.min(600, (d.deltaX || 0)))
+                ); break;
+            case 'text':
+                this.typeText(d.text); break;
+            case 'key_combo':
+                this.keyCombo(d.codes); break;
             case 'keydown':
-                this.keyDown(d.code); break;
+                if (d.code && VK[d.code] !== undefined) {
+                    if (d.ctrlKey && !d.code.startsWith('Control')) this.keyDown('ControlLeft');
+                    if (d.altKey && !d.code.startsWith('Alt')) this.keyDown('AltLeft');
+                    if (d.shiftKey && !d.code.startsWith('Shift')) this.keyDown('ShiftLeft');
+                    this.keyDown(d.code);
+                    if (d.autoRelease) {
+                        this.keyUp(d.code);
+                        if (d.shiftKey && !d.code.startsWith('Shift')) this.keyUp('ShiftLeft');
+                        if (d.altKey && !d.code.startsWith('Alt')) this.keyUp('AltLeft');
+                        if (d.ctrlKey && !d.code.startsWith('Control')) this.keyUp('ControlLeft');
+                    }
+                } else if (d.key && d.key.length === 1 && !d.ctrlKey && !d.altKey) {
+                    this.typeText(d.key);
+                } else {
+                    const sk = buildSendKeys(d);
+                    if (sk) this.key(sk);
+                }
+                break;
             case 'keyup':
-                this.keyUp(d.code); break;
+                if (d.code && VK[d.code] !== undefined) {
+                    this.keyUp(d.code);
+                }
+                break;
         }
     }
 }
 
-module.exports = new OSInputController();
+const instance = new OSInputController();
+instance.OSInputController = OSInputController;
+instance.VK = VK;
+instance.buildSendKeys = buildSendKeys;
+instance.mapCoordsToBounds = mapCoordsToBounds;
+instance.clampRelativeDelta = clampRelativeDelta;
+module.exports = instance;

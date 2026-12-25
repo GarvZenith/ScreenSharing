@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>StreamLink Background Service</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { margin: 0; padding: 18px; background: #0b1120; color: #e2e8f0; }
+    .card { background: #111b33; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; }
+    h2 { margin: 0 0 6px; font-size: 16px; color: #38bdf8; }
+    p { margin: 0 0 14px; font-size: 12px; color: #94a3b8; }
+    .row { margin-bottom: 12px; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.05em; }
+    input[type="text"] { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 13px; }
+    .code { font-size: 22px; font-weight: 700; letter-spacing: 4px; color: #22d3ee; padding: 8px 0; }
+    .btns { display: flex; gap: 8px; margin-top: 12px; }
+    button { flex: 1; padding: 9px 12px; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+    .primary { background: #2563eb; color: #fff; }
+    .secondary { background: #1e293b; color: #cbd5e1; }
+    .status { font-size: 12px; padding: 8px 10px; border-radius: 8px; background: #0f172a; border: 1px solid #1e293b; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>StreamLink Background Host Service</h2>
+    <p>Runs silently in the background so your main Windows &amp; Android apps can access this PC anytime.</p>
+    <div class="row">
+      <label>Permanent Device ID</label>
+      <div id="deviceIdVal" class="code">------</div>
+    </div>
+    <div class="row">
+      <label>Shared Fleet Key (Same key across all your devices)</label>
+      <input id="fleetKeyInput" type="text" placeholder="STREAMLINK-HOME" />
+    </div>
+    <div class="row">
+      <label>Device Name</label>
+      <input id="deviceNameInput" type="text" placeholder="Laptop-2" />
+    </div>
+    <div class="row">
+      <label>Signaling Server URL</label>
+      <input id="serverUrlInput" type="text" placeholder="https://streamlink-server.onrender.com" />
+    </div>
+    <div class="row">
+      <label><input id="autoStartChk" type="checkbox" /> Start automatically when Windows logs in</label>
+    </div>
+    <div id="statusBox" class="status">Initializing service...</div>
+    <div class="btns">
+      <button id="saveBtn" class="primary">Save &amp; Reconnect</button>
+      <button id="hideBtn" class="secondary">Run in Background</button>
+    </div>
+  </div>
+  <script src="worker.js"></script>
+</body>
+</html>

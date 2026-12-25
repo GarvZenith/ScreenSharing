@@ -1,6 +1,6 @@
 {
   "name": "streamlink-host",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "StreamLink Host - one-click screen share + remote control agent",
   "main": "main.js",
   "author": "",
@@ -10,8 +10,9 @@
     "dist": "electron-builder --win nsis"
   },
   "dependencies": {
-    "socket.io-client": "^4.7.5",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "qrcode": "^1.5.4",
+    "socket.io-client": "^4.7.5"
   },
   "devDependencies": {
     "electron": "^31.7.7",

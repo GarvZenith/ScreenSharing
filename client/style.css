@@ -178,6 +178,7 @@ body, html {
 .status-dot.disconnected { background-color: var(--accent-red); box-shadow: 0 0 10px var(--accent-red); }
 .status-dot.connected { background-color: var(--accent-green); box-shadow: 0 0 10px var(--accent-green); }
 .status-dot.connecting { background-color: #f59e0b; box-shadow: 0 0 10px #f59e0b; animation: blink 1s infinite; }
+.status-dot.ready { background-color: #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.6); }
 
 @keyframes blink { 50% { opacity: 0.4; } }
 

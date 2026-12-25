@@ -4,6 +4,7 @@ const path = require('path');
 const { Server } = require('socket.io');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
@@ -15,9 +16,20 @@ const io = new Server(server, {
 });
 
 const PORT = process.env.PORT || 3000;
+const RELAY_ONLY = process.env.RELAY_ONLY === '1';
+const osInput = RELAY_ONLY ? null : require('./os-input');
+
+function unwrapPayload(raw) {
+    if (Array.isArray(raw)) return (raw[0] && typeof raw[0] === 'object') ? raw[0] : {};
+    return (raw && typeof raw === 'object') ? raw : {};
+}
 
 // Serve static frontend files from client directory
 app.use(express.static(path.join(__dirname, '../client')));
+app.get('/favicon.ico', (_req, res) => res.status(204).end());
+app.get('/health', (_req, res) => {
+    res.json({ ok: true, ts: Date.now(), rooms: rooms.size, fleets: fleets.size });
+});
 
 // TURN credentials endpoint. SECRET Render env var me rehta hai (front-end me nahi).
 // Client isse fetch karke apne iceServers banata hai.
@@ -43,17 +55,25 @@ app.get('/api/turn', (req, res) => {
 
 // Version endpoint for Auto-Updater (Android app & Desktop Host app)
 app.get('/api/version', (req, res) => {
+    const proto = req.protocol || 'http';
+    const host = req.get('host');
     res.json({
         android: {
-            versionCode: 3,
-            versionName: "1.0.2",
-            downloadUrl: process.env.ANDROID_APK_URL || `https://${req.get('host')}/download/app-release.apk`,
-            changelog: "Enhanced laser cursor pointer overlay and fixed accessibility tap control."
+            versionCode: 4,
+            versionName: "1.1.0",
+            downloadUrl: process.env.ANDROID_APK_URL || `${proto}://${host}/download/app-release.apk`,
+            changelog: "Added full remote viewer tools, touchpad/relative mouse mode, clipboard & file transfer, QR pairing, and latency fixes."
         },
         desktop: {
-            version: "1.0.0",
-            downloadUrl: process.env.DESKTOP_EXE_URL || `https://${req.get('host')}/download/StreamLink-Host-Setup.exe`,
-            changelog: "Latest desktop host release."
+            version: "1.1.0",
+            downloadUrl: process.env.DESKTOP_EXE_URL || `${proto}://${host}/download/StreamLink-Host-Setup.exe`,
+            changelog: "Added QR pairing, multi-display switching, clipboard sync, ICE queue, and balanced low-latency streaming."
+        },
+        agent: {
+            versionCode: 1,
+            versionName: "1.0.0",
+            downloadUrl: process.env.ANDROID_AGENT_URL || `${proto}://${host}/download/streamlink-agent.apk`,
+            changelog: "Always-on Android Background Agent for Fleet auto-discovery and dead-screen USB provisioning."
         }
     });
 });
@@ -66,6 +86,44 @@ app.use('/download', express.static(path.join(__dirname, '../releases')));
 // Key: roomId, Value: { hostSocketId, viewers: Set<socketId>, roomPin, createdAt }
 const rooms = new Map();
 
+// Fleet Device Mesh Registry
+// Key: normalized fleetKey, Value: Map<deviceId, DeviceRecord>
+const fleets = new Map();
+
+function normalizeFleetKey(rawKey) {
+    const cleaned = String(rawKey || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    return cleaned.slice(0, 48);
+}
+
+function serializeFleetDevices(fleetKey) {
+    const map = fleets.get(fleetKey);
+    if (!map) return [];
+    return Array.from(map.values())
+        .map((d) => ({
+            deviceId: d.deviceId,
+            fleetKey: d.fleetKey,
+            deviceName: d.deviceName,
+            platform: d.platform,
+            role: d.role,
+            online: d.online,
+            sharing: d.sharing,
+            roomId: d.roomId,
+            capabilities: d.capabilities,
+            osVersion: d.osVersion,
+            displays: d.displays,
+            lastSeen: d.lastSeen
+        }))
+        .sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeen - a.lastSeen));
+}
+
+function broadcastFleetDevices(fleetKey) {
+    if (!fleetKey) return;
+    io.to(`fleet:${fleetKey}`).emit('fleet-devices', {
+        fleetKey,
+        devices: serializeFleetDevices(fleetKey)
+    });
+}
+
 function generateRoomId() {
     return Math.floor(100000 + Math.random() * 900000).toString();
 }
@@ -74,19 +132,36 @@ io.on('connection', (socket) => {
     console.log(`[+] Client connected: ${socket.id}`);
 
     // Create a new room (Host Laptop or Host Android)
-    socket.on('create-room', ({ deviceType, deviceName, roomId: requestedId }, callback) => {
+    socket.on('create-room', (rawPayload, callback) => {
+        const payload = unwrapPayload(rawPayload);
+        const { deviceType, deviceName, roomId: requestedId } = payload;
+
         // Host apna permanent device ID (6-digit) bhej sakta hai taaki code hamesha
         // ek jaisa rahe (unattended access). Warna naya random code banega.
         const roomId = (requestedId && /^\d{6}$/.test(String(requestedId)))
             ? String(requestedId)
             : generateRoomId();
 
+        let wasResumed = false;
+        // Agar room pehle se tha aur disconnect grace period chal raha tha -> cancel timer
+        if (rooms.has(roomId)) {
+            const existingRoom = rooms.get(roomId);
+            if (existingRoom.disconnectTimer) {
+                clearTimeout(existingRoom.disconnectTimer);
+                existingRoom.disconnectTimer = null;
+                wasResumed = true;
+                console.log(`[Host Resumed] Host resumed Room ${roomId} before grace period expired.`);
+            }
+        }
+
+        const existingViewers = rooms.get(roomId)?.viewers || new Set();
         rooms.set(roomId, {
             hostSocketId: socket.id,
             deviceType: deviceType || 'Laptop',
             deviceName: deviceName || 'Device',
-            viewers: new Set(),
-            createdAt: new Date()
+            viewers: existingViewers,
+            createdAt: new Date(),
+            disconnectTimer: null
         });
 
         socket.join(roomId);
@@ -98,10 +173,144 @@ io.on('connection', (socket) => {
         if (typeof callback === 'function') {
             callback({ success: true, roomId });
         }
+
+        if (wasResumed && existingViewers.size > 0) {
+            io.to(roomId).emit('host-resumed', { roomId });
+        }
+
+        // Notify fleet watcher if this room came from a fleet device
+        if (socket.fleetKey && socket.fleetDeviceId) {
+            const fmap = fleets.get(socket.fleetKey);
+            const rec = fmap && fmap.get(socket.fleetDeviceId);
+            if (rec) {
+                rec.sharing = true;
+                rec.roomId = roomId;
+                rec.lastSeen = Date.now();
+                broadcastFleetDevices(socket.fleetKey);
+            }
+            io.to(`fleet:${socket.fleetKey}`).emit('fleet-room-ready', {
+                deviceId: socket.fleetDeviceId,
+                roomId,
+                hostSocketId: socket.id
+            });
+        }
+    });
+
+    // ---- Fleet / Mesh Auto-Discovery ----
+    socket.on('fleet-register', (rawPayload, callback) => {
+        const p = unwrapPayload(rawPayload);
+        const fleetKey = normalizeFleetKey(p.fleetKey);
+        const deviceId = String(p.deviceId || '').trim();
+        if (!fleetKey || !deviceId) {
+            if (typeof callback === 'function') callback({ success: false, error: 'fleetKey and deviceId required' });
+            return;
+        }
+
+        // Leave prior fleet room if switching keys
+        if (socket.fleetKey && socket.fleetKey !== fleetKey) {
+            socket.leave(`fleet:${socket.fleetKey}`);
+        }
+
+        if (!fleets.has(fleetKey)) fleets.set(fleetKey, new Map());
+        const fmap = fleets.get(fleetKey);
+        const prev = fmap.get(deviceId) || {};
+        const record = {
+            deviceId,
+            fleetKey,
+            socketId: socket.id,
+            deviceName: String(p.deviceName || prev.deviceName || 'Device').slice(0, 64),
+            platform: String(p.platform || prev.platform || 'unknown'),
+            role: String(p.role || prev.role || 'main'),
+            online: true,
+            sharing: Boolean(p.sharing),
+            roomId: (p.roomId && /^\d{6}$/.test(String(p.roomId))) ? String(p.roomId) : (prev.roomId || (/^\d{6}$/.test(deviceId) ? deviceId : null)),
+            capabilities: Array.isArray(p.capabilities) ? p.capabilities : (prev.capabilities || []),
+            osVersion: String(p.osVersion || prev.osVersion || ''),
+            displays: Array.isArray(p.displays) ? p.displays : (prev.displays || []),
+            lastSeen: Date.now()
+        };
+        fmap.set(deviceId, record);
+
+        socket.join(`fleet:${fleetKey}`);
+        socket.fleetKey = fleetKey;
+        socket.fleetDeviceId = deviceId;
+
+        console.log(`[Fleet Registered] ${record.deviceName} (${record.platform}/${record.role}, ID:${deviceId}) -> Fleet:${fleetKey}`);
+        const devices = serializeFleetDevices(fleetKey);
+        if (typeof callback === 'function') callback({ success: true, fleetKey, devices });
+        broadcastFleetDevices(fleetKey);
+    });
+
+    socket.on('fleet-update', (rawPayload) => {
+        const p = unwrapPayload(rawPayload);
+        const fleetKey = normalizeFleetKey(p.fleetKey || socket.fleetKey);
+        const deviceId = String(p.deviceId || socket.fleetDeviceId || '').trim();
+        if (!fleetKey || !deviceId || !fleets.has(fleetKey)) return;
+        const rec = fleets.get(fleetKey).get(deviceId);
+        if (!rec) return;
+        if (typeof p.sharing === 'boolean') rec.sharing = p.sharing;
+        if (p.roomId && /^\d{6}$/.test(String(p.roomId))) rec.roomId = String(p.roomId);
+        if (p.deviceName) rec.deviceName = String(p.deviceName).slice(0, 64);
+        if (Array.isArray(p.displays)) rec.displays = p.displays;
+        if (Array.isArray(p.capabilities)) rec.capabilities = p.capabilities;
+        rec.lastSeen = Date.now();
+        broadcastFleetDevices(fleetKey);
+    });
+
+    socket.on('fleet-list', (rawPayload, callback) => {
+        const p = unwrapPayload(rawPayload);
+        const fleetKey = normalizeFleetKey(p.fleetKey || socket.fleetKey);
+        const devices = fleetKey ? serializeFleetDevices(fleetKey) : [];
+        if (typeof callback === 'function') callback({ success: true, fleetKey, devices });
+    });
+
+    socket.on('fleet-remove', (rawPayload, callback) => {
+        const p = unwrapPayload(rawPayload);
+        const fleetKey = normalizeFleetKey(p.fleetKey || socket.fleetKey);
+        const targetDeviceId = String(p.deviceId || '').trim();
+        if (fleetKey && targetDeviceId && fleets.has(fleetKey)) {
+            fleets.get(fleetKey).delete(targetDeviceId);
+            broadcastFleetDevices(fleetKey);
+        }
+        if (typeof callback === 'function') callback({ success: true });
+    });
+
+    socket.on('fleet-request-share', (rawPayload, callback) => {
+        const p = unwrapPayload(rawPayload);
+        const fleetKey = normalizeFleetKey(p.fleetKey || socket.fleetKey);
+        const targetDeviceId = String(p.targetDeviceId || '').trim();
+        const fmap = fleetKey ? fleets.get(fleetKey) : null;
+        const target = fmap ? fmap.get(targetDeviceId) : null;
+        if (!target || !target.online || !target.socketId) {
+            if (typeof callback === 'function') callback({ success: false, error: 'Target device is offline.' });
+            return;
+        }
+        const targetRoomId = target.roomId || (/^\d{6}$/.test(target.deviceId) ? target.deviceId : null);
+        const roomExists = Boolean(targetRoomId && rooms.has(targetRoomId));
+        if (!roomExists) {
+            io.to(target.socketId).emit('fleet-start-share', {
+                requesterId: socket.id,
+                requesterName: String(p.requesterName || 'Remote Main App'),
+                roomId: targetRoomId,
+                quality: p.quality || '720p',
+                options: p.options || null
+            });
+        }
+        if (typeof callback === 'function') {
+            callback({
+                success: true,
+                roomId: targetRoomId,
+                alreadySharing: roomExists,
+                deviceName: target.deviceName,
+                platform: target.platform
+            });
+        }
     });
 
     // Join an existing room as a Viewer/Remote Controller
-    socket.on('join-room', ({ roomId, deviceType }, callback) => {
+    socket.on('join-room', (rawPayload, callback) => {
+        const payload = unwrapPayload(rawPayload);
+        const { roomId, deviceType, quality, options } = payload;
         const room = rooms.get(roomId);
 
         if (!room) {
@@ -122,21 +331,74 @@ io.on('connection', (socket) => {
         // Notify Host that a viewer wants to connect
         io.to(room.hostSocketId).emit('viewer-connected', {
             viewerId: socket.id,
-            deviceType: deviceType || 'Remote Controller'
+            deviceType: deviceType || 'Remote Controller',
+            quality: quality || '720p',
+            options: options || null
         });
 
         if (typeof callback === 'function') {
-            callback({ 
-                success: true, 
-                roomId, 
+            callback({
+                success: true,
+                roomId,
                 hostDeviceType: room.deviceType,
                 hostDeviceName: room.deviceName
             });
         }
     });
 
+    // Host explicitly stops sharing -> clean teardown immediately (no 30s grace wait)
+    function handleHostStop(targetRoomId, reason = 'HOST_STOPPED_SHARING') {
+        if (!targetRoomId || !rooms.has(targetRoomId)) return;
+        const room = rooms.get(targetRoomId);
+        if (room.hostSocketId !== socket.id) return;
+        if (room.disconnectTimer) {
+            clearTimeout(room.disconnectTimer);
+            room.disconnectTimer = null;
+        }
+        io.to(targetRoomId).emit('host-disconnected', { reason });
+        rooms.delete(targetRoomId);
+        socket.leave(targetRoomId);
+        socket.roomId = null;
+        if (socket.fleetKey && socket.fleetDeviceId && fleets.has(socket.fleetKey)) {
+            const rec = fleets.get(socket.fleetKey).get(socket.fleetDeviceId);
+            if (rec) {
+                rec.sharing = false;
+                rec.lastSeen = Date.now();
+                broadcastFleetDevices(socket.fleetKey);
+            }
+        }
+        console.log(`[Host Stopped] Room ${targetRoomId} closed intentionally (${reason}).`);
+    }
+
+    socket.on('stop-hosting', (rawPayload) => {
+        const payload = unwrapPayload(rawPayload);
+        handleHostStop(payload.roomId || socket.roomId, payload.reason || 'HOST_STOPPED_SHARING');
+    });
+
+    // Leave an existing room intentionally (normal disconnect)
+    socket.on('leave-room', (rawPayload) => {
+        const payload = unwrapPayload(rawPayload);
+        const targetRoomId = payload.roomId || socket.roomId;
+        if (!targetRoomId || !rooms.has(targetRoomId)) return;
+        const room = rooms.get(targetRoomId);
+        if (socket.isHost && room.hostSocketId === socket.id) {
+            handleHostStop(targetRoomId, payload.reason || 'HOST_STOPPED_SHARING');
+            return;
+        }
+        room.viewers.delete(socket.id);
+        socket.leave(targetRoomId);
+        socket.roomId = null;
+        console.log(`[Viewer Left Room] Viewer ${socket.id} intentionally left Room ${targetRoomId}`);
+        io.to(room.hostSocketId).emit('viewer-disconnected', {
+            viewerId: socket.id,
+            reason: payload.reason || 'LOCAL_USER_DISCONNECT'
+        });
+    });
+
     // WebRTC Signaling: Offer
-    socket.on('signal-offer', ({ targetId, offer }) => {
+    socket.on('signal-offer', (raw) => {
+        const { targetId, offer } = unwrapPayload(raw);
+        if (!targetId || !offer) return;
         io.to(targetId).emit('signal-offer', {
             senderId: socket.id,
             offer
@@ -144,7 +406,9 @@ io.on('connection', (socket) => {
     });
 
     // WebRTC Signaling: Answer
-    socket.on('signal-answer', ({ targetId, answer }) => {
+    socket.on('signal-answer', (raw) => {
+        const { targetId, answer } = unwrapPayload(raw);
+        if (!targetId || !answer) return;
         io.to(targetId).emit('signal-answer', {
             senderId: socket.id,
             answer
@@ -152,20 +416,18 @@ io.on('connection', (socket) => {
     });
 
     // WebRTC Signaling: ICE Candidate
-    socket.on('signal-ice', ({ targetId, candidate }) => {
+    socket.on('signal-ice', (raw) => {
+        const { targetId, candidate } = unwrapPayload(raw);
+        if (!targetId || !candidate) return;
         io.to(targetId).emit('signal-ice', {
             senderId: socket.id,
             candidate
         });
     });
 
-const osInput = require('./os-input');
-// Set RELAY_ONLY=1 when the server runs on a machine that is NOT the host
-// (e.g. cloud/relay). Then run desktop-host/agent.js on the actual host.
-const RELAY_ONLY = process.env.RELAY_ONLY === '1';
-
     // A native host agent registers to receive input events for its room
-    socket.on('agent-register', ({ roomId }) => {
+    socket.on('agent-register', (raw) => {
+        const { roomId } = unwrapPayload(raw);
         if (roomId) {
             socket.join(roomId);
             console.log(`[Agent Registered] Native host agent joined Room ${roomId}`);
@@ -173,9 +435,9 @@ const RELAY_ONLY = process.env.RELAY_ONLY === '1';
     });
 
     // Remote Input Events (Mouse / Touch / Scroll / Keyboard)
-    socket.on('input-event', ({ targetId, eventData }) => {
-        // Relay to everyone else in the room: host browser (cursor overlay)
-        // and any native agent listening for OS injection.
+    socket.on('input-event', (raw) => {
+        const { targetId, eventData } = unwrapPayload(raw);
+        if (!eventData) return;
         if (socket.roomId) {
             socket.to(socket.roomId).emit('remote-input-event', {
                 senderId: socket.id,
@@ -189,19 +451,35 @@ const RELAY_ONLY = process.env.RELAY_ONLY === '1';
         }
 
         // Execute OS-level input on this machine unless it is a pure relay
-        if (!RELAY_ONLY && eventData) {
+        if (!RELAY_ONLY && osInput) {
             osInput.handleEvent(eventData);
         }
     });
 
-
     // Stream Pause & Resume Events
-    socket.on('stream-paused', ({ roomId }) => {
-        socket.to(roomId).emit('stream-paused');
+    socket.on('stream-paused', (raw) => {
+        const { roomId } = unwrapPayload(raw);
+        const rid = roomId || socket.roomId;
+        if (rid) socket.to(rid).emit('stream-paused');
     });
 
-    socket.on('stream-resumed', ({ roomId }) => {
-        socket.to(roomId).emit('stream-resumed');
+    socket.on('stream-resumed', (raw) => {
+        const { roomId } = unwrapPayload(raw);
+        const rid = roomId || socket.roomId;
+        if (rid) socket.to(rid).emit('stream-resumed');
+    });
+
+    // Quality preference change from viewer
+    socket.on('quality-preference', (raw) => {
+        const payload = unwrapPayload(raw);
+        const rid = payload.roomId || socket.roomId;
+        if (rid && rooms.has(rid)) {
+            io.to(rooms.get(rid).hostSocketId).emit('quality-preference', {
+                viewerId: socket.id,
+                quality: payload.quality,
+                options: payload.options || null
+            });
+        }
     });
 
 
@@ -214,18 +492,39 @@ const RELAY_ONLY = process.env.RELAY_ONLY === '1';
     socket.on('disconnect', () => {
         console.log(`[-] Client disconnected: ${socket.id}`);
 
+        if (socket.fleetKey && socket.fleetDeviceId && fleets.has(socket.fleetKey)) {
+            const rec = fleets.get(socket.fleetKey).get(socket.fleetDeviceId);
+            if (rec && rec.socketId === socket.id) {
+                rec.online = false;
+                rec.sharing = false;
+                rec.socketId = null;
+                rec.lastSeen = Date.now();
+                broadcastFleetDevices(socket.fleetKey);
+            }
+        }
+
         if (socket.roomId && rooms.has(socket.roomId)) {
             const room = rooms.get(socket.roomId);
 
             if (socket.isHost) {
                 // Room sirf tab delete karo jab yehi socket ABHI BHI is room ka host ho.
-                // Warna: host reconnect karke same code dobara register karta hai (naya
-                // socket), aur purane dead socket ka late disconnect us naye room ko
-                // galti se delete kar deta tha -> "Room not found". Ye guard usko rokta hai.
+                // Mobile networks / app switch par turant room destroy na karo — 30s grace period do.
                 if (room.hostSocketId === socket.id) {
-                    io.to(socket.roomId).emit('host-disconnected');
-                    rooms.delete(socket.roomId);
-                    console.log(`[Room Closed] Host left Room ${socket.roomId}`);
+                    console.log(`[Host Dropped] Host disconnected from Room ${socket.roomId}. Starting 30s grace period...`);
+                    io.to(socket.roomId).emit('host-reconnecting', { timeoutSec: 30 });
+
+                    if (room.disconnectTimer) clearTimeout(room.disconnectTimer);
+                    const currentRoomId = socket.roomId;
+                    const deadHostSocketId = socket.id;
+
+                    room.disconnectTimer = setTimeout(() => {
+                        const targetRoom = rooms.get(currentRoomId);
+                        if (targetRoom && targetRoom.hostSocketId === deadHostSocketId) {
+                            io.to(currentRoomId).emit('host-disconnected');
+                            rooms.delete(currentRoomId);
+                            console.log(`[Room Expired] Room ${currentRoomId} deleted after 30s host disconnect grace period.`);
+                        }
+                    }, 30000);
                 } else {
                     console.log(`[Stale disconnect ignored] Room ${socket.roomId} ab naye host ke paas hai`);
                 }
@@ -321,7 +620,11 @@ function startServer(portToTry) {
     });
 }
 
-startServer(PORT);
+if (require.main === module) {
+    startServer(PORT);
+}
+
+module.exports = { app, server, io, rooms, fleets, startServer, unwrapPayload, normalizeFleetKey };
 
 
 

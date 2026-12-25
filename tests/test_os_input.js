@@ -1,0 +1,61 @@
+const assert = require('assert');
+const osInput = require('../host-app/os-input');
+const { OSInputController, mapCoordsToBounds, clampRelativeDelta, buildSendKeys } = osInput;
+
+console.log('=== HOST OS-INPUT UNIT TEST SUITE ===');
+
+// 1. Multi-display coordinate mapping
+const boundsPrimary = { x: 0, y: 0, width: 1920, height: 1080 };
+assert.deepStrictEqual(mapCoordsToBounds(0, 0, boundsPrimary), { x: 0, y: 0 });
+assert.deepStrictEqual(mapCoordsToBounds(1, 1, boundsPrimary), { x: 1919, y: 1079 });
+assert.deepStrictEqual(mapCoordsToBounds(0.5, 0.5, boundsPrimary), { x: 960, y: 540 });
+
+// Clamp out-of-range coordinates safely
+assert.deepStrictEqual(mapCoordsToBounds(-0.4, 1.5, boundsPrimary), { x: 0, y: 1079 });
+
+// Secondary monitor offset
+const boundsSecondary = { x: 1920, y: 100, width: 2560, height: 1440 };
+assert.deepStrictEqual(mapCoordsToBounds(0, 0, boundsSecondary), { x: 1920, y: 100 });
+assert.deepStrictEqual(mapCoordsToBounds(0.5, 0.5, boundsSecondary), { x: 3200, y: 820 });
+
+// 2. Relative delta clamping
+assert.strictEqual(clampRelativeDelta(25.6), 26);
+assert.strictEqual(clampRelativeDelta(1200), 500);
+assert.strictEqual(clampRelativeDelta(-1200), -500);
+assert.strictEqual(clampRelativeDelta('not-a-number'), 0);
+
+// 3. SendKeys formatting
+assert.strictEqual(buildSendKeys({ key: 'Enter' }), '{ENTER}');
+assert.strictEqual(buildSendKeys({ key: 'c', ctrlKey: true }), '^c');
+assert.strictEqual(buildSendKeys({ key: '+', shiftKey: true }), '{+}');
+assert.strictEqual(buildSendKeys({ key: 'Control' }), null);
+
+// 4. Pipe serialization verification via subclassed mock writer
+const writes = [];
+const ctrl = new OSInputController({ noSpawn: true });
+ctrl._write = (line) => writes.push(line);
+
+ctrl.setDisplayBounds({ x: 1920, y: 0, width: 1920, height: 1080 });
+ctrl.handleEvent({ type: 'mousemove_rel', dx: 15, dy: -8, raw: true });
+ctrl.handleEvent({ type: 'text', text: 'Hello!@# 123\n' });
+ctrl.handleEvent({ type: 'key_combo', codes: ['ControlLeft', 'AltLeft', 'Delete'] });
+ctrl.handleEvent({ type: 'dblclick', xPercent: 0.5, yPercent: 0.5 });
+
+// Disable remote control -> events must be blocked
+ctrl.setEnabled(false);
+ctrl.handleEvent({ type: 'click', xPercent: 0.2, yPercent: 0.2 });
+
+assert.strictEqual(writes[0], 'bounds;1920;0;1920;1080');
+assert.strictEqual(writes[1], 'rel;15;-8;1');
+assert.strictEqual(writes[2], 'txt;' + Buffer.from('Hello!@# 123\n', 'utf8').toString('base64'));
+assert.strictEqual(writes[3], 'kd;162;0'); // ControlLeft
+assert.strictEqual(writes[4], 'kd;164;0'); // AltLeft
+assert.strictEqual(writes[5], 'kd;46;1');  // Delete (extended)
+assert.strictEqual(writes[6], 'ku;46;1');
+assert.strictEqual(writes[7], 'ku;164;0');
+assert.strictEqual(writes[8], 'ku;162;0');
+assert.strictEqual(writes[9], 'dblclick;0.5;0.5;left');
+assert.strictEqual(writes.length, 10, 'Disabled controller must ignore incoming click');
+
+console.log('=== ALL HOST OS-INPUT UNIT TESTS PASSED ===');
+if (osInput.ps) osInput.ps.kill();
