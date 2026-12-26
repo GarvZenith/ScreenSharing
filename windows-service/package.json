@@ -17,6 +17,20 @@
   "build": {
     "appId": "com.streamlink.windows.service",
     "productName": "StreamLink Background Service",
+    "files": [
+      "main.js",
+      "worker.js",
+      "worker.html",
+      "os-input.js",
+      "nocursor-capture.js",
+      "config.js"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      }
+    ],
     "win": {
       "target": ["portable"],
       "artifactName": "StreamLink-Bg-Service.exe"

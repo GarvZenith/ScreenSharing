@@ -24,8 +24,15 @@
     "files": [
       "main.js",
       "os-input.js",
+      "nocursor-capture.js",
       "config.js",
       "renderer/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      }
     ],
     "win": {
       "target": "nsis",

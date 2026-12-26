@@ -6,7 +6,7 @@
  * syncs clipboard, displays QR pairing code, and runs persistently in the system tray.
  */
 
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, dialog, screen, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, dialog, screen, clipboard, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -368,7 +368,7 @@ function createTray() {
             { label: 'Open Remote Viewer', click: () => { if (win) win.webContents.send('open-viewer-request'); } },
             { type: 'separator' },
             {
-                label: 'Quit (Stop Sharing)',
+                label: 'Quit StreamLink Host',
                 click: () => {
                     isQuitting = true;
                     if (win && !win.isDestroyed()) {
@@ -386,8 +386,22 @@ function createTray() {
     }
 }
 
+let displayBlockerId = null;
+let appBlockerId = null;
+
 ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
+});
+
+ipcMain.on('viewer-active', (_event, active) => {
+    if (active) {
+        if (displayBlockerId === null || !powerSaveBlocker.isStarted(displayBlockerId)) {
+            displayBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+        }
+    } else if (displayBlockerId !== null) {
+        try { powerSaveBlocker.stop(displayBlockerId); } catch (_) {}
+        displayBlockerId = null;
+    }
 });
 
 ipcMain.handle('save-file', async (_event, { name, buffer }) => {
@@ -414,6 +428,7 @@ if (!gotLock) {
 
     app.whenReady().then(() => {
         try { app.setLoginItemSettings({ openAtLogin: true }); } catch (e) {}
+        try { appBlockerId = powerSaveBlocker.start('prevent-app-suspension'); } catch (e) {}
         osInput.showCursor();
 
         const cfg = loadHostConfig();

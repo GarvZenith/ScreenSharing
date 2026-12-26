@@ -139,6 +139,26 @@ async function run() {
         // Clean up room cleanly before closing
         host3.emit('stop-hosting', { roomId: '777111' });
         await new Promise((r) => setTimeout(r, 40));
+
+        // 8. 24x7 Fleet auto-restore on join-room even if room wasn't created yet
+        const hostFleet = ioClient(baseUrl, { transports: ['websocket'], forceNew: true });
+        await new Promise((r) => hostFleet.on('connect', r));
+        await new Promise((r) => hostFleet.emit('fleet-register', {
+            fleetKey: 'TEST-24X7', deviceId: '888222', deviceName: 'PC-24x7',
+            platform: 'windows', role: 'main', sharing: true, roomId: '888222'
+        }, r));
+        let autoViewerJoined = false;
+        hostFleet.on('viewer-connected', (d) => {
+            if (d && d.options && d.options.hideCursor === true) autoViewerJoined = true;
+        });
+        const autoJoinRes = await new Promise((r) =>
+            viewer.emit('join-room', { roomId: '888222', deviceType: 'Android Viewer', quality: '1080p', options: { hideCursor: true } }, r)
+        );
+        assert.strictEqual(autoJoinRes.success, true, 'Online Fleet host room must auto-restore on join-room');
+        await new Promise((r) => setTimeout(r, 40));
+        assert.strictEqual(autoViewerJoined, true, 'Host must receive viewer-connected with hideCursor option');
+        hostFleet.disconnect();
+
         host.disconnect();
         host3.disconnect();
         viewer.disconnect();

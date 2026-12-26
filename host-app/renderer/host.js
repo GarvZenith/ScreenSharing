@@ -11,6 +11,8 @@
 const { ipcRenderer } = require('electron');
 const { io } = require('socket.io-client');
 const QRCode = require('qrcode');
+const path = require('path');
+const { startNoCursorCapture, tuneSdpForScreenShare } = require('../nocursor-capture');
 
 // Navigation & Topbar
 const navBtns = document.querySelectorAll('.nav-btn');
@@ -53,7 +55,6 @@ const displaySelect = document.getElementById('displaySelect');
 const chkRemoteControl = document.getElementById('chkRemoteControl');
 const chkAudio = document.getElementById('chkAudio');
 const chkClipboard = document.getElementById('chkClipboard');
-const toggleShareBtn = document.getElementById('toggleShareBtn');
 const copyCodeBtn = document.getElementById('copyCodeBtn');
 const reshareHostBtn = document.getElementById('reshareHostBtn');
 
@@ -102,7 +103,14 @@ let incomingFile = null;
 let pendingHostIce = [];
 let displays = [];
 let activeDisplay = null;
-let isSharingPaused = false;
+let wantCursorHidden = false;
+let noCursorHandle = null;
+let currentOfferQuality = '1080p';
+let currentOfferOptions = {};
+let activeCaptureFps = 30;
+let hostKeepaliveTimer = null;
+let hostRecoveryTimer = null;
+let roomKeepaliveTimer = null;
 let hostStatsInterval = null;
 let lastBytesSent = 0;
 let lastStatsTs = 0;
@@ -590,10 +598,56 @@ async function refreshDisplays() {
 }
 
 async function captureScreen(maxW = 1920, maxH = 1080, fps = 30) {
-    return navigator.mediaDevices.getDisplayMedia({
+    const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: fps, max: Math.max(fps, 30) }, cursor: 'always', width: { max: maxW }, height: { max: maxH } },
         audio: hostConfig.audioEnabled
     });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
+    return stream;
+}
+
+function stopNoCursorHandle() {
+    if (noCursorHandle) {
+        try { noCursorHandle.stop(); } catch (_) {}
+        noCursorHandle = null;
+    }
+}
+
+async function getOrCreateVideoTrackForMode() {
+    if (wantCursorHidden) {
+        if (!noCursorHandle || noCursorHandle.track.readyState !== 'live') {
+            stopNoCursorHandle();
+            const bounds = (activeDisplay && activeDisplay.bounds) || { x: 0, y: 0, width: 1920, height: 1080 };
+            noCursorHandle = startNoCursorCapture({
+                baseDir: path.join(__dirname, '..'),
+                bounds,
+                fps: activeCaptureFps,
+                onError: (e) => console.warn('[NoCursorCapture]', e && e.message)
+            });
+        }
+        return noCursorHandle.track;
+    }
+    stopNoCursorHandle();
+    const liveTrack = localStream && localStream.getVideoTracks().find((t) => t.readyState === 'live');
+    if (liveTrack) return liveTrack;
+    if (localStream) { localStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} }); localStream = null; }
+    localStream = await captureScreen(1920, 1080, activeCaptureFps);
+    return localStream.getVideoTracks()[0];
+}
+
+async function applyHostVideoSource() {
+    if (!hostPc) return;
+    try {
+        const nextTrack = await getOrCreateVideoTrackForMode();
+        if (!nextTrack) return;
+        const vs = hostPc.getSenders().find((s) => s.track && s.track.kind === 'video');
+        if (vs && vs.track !== nextTrack) {
+            await vs.replaceTrack(nextTrack);
+            await applyVideoParameters(currentOfferQuality, currentOfferOptions);
+        }
+    } catch (err) {
+        console.warn('[applyHostVideoSource]', err);
+    }
 }
 
 function sendControlMessage(obj) {
@@ -620,13 +674,13 @@ async function switchCaptureDisplay(displayIdx, fps = 30, maxW = 1920, maxH = 10
     activeDisplay = target;
     displaySelect.value = String(target.index);
     await ipcRenderer.invoke('set-active-display', { sourceId: target.sourceId, bounds: target.bounds, audioEnabled: hostConfig.audioEnabled });
-    if (isSharingPaused) return;
+    if (!hostPc && !localStream) return;
+    stopNoCursorHandle();
     const newStream = await captureScreen(maxW, maxH, fps);
     const oldStream = localStream;
     localStream = newStream;
     if (hostPc) {
-        const nv = newStream.getVideoTracks()[0];
-        if (nv) { nv.contentHint = 'detail'; const vs = hostPc.getSenders().find((s) => s.track && s.track.kind === 'video'); if (vs) await vs.replaceTrack(nv); }
+        await applyHostVideoSource();
         const na = newStream.getAudioTracks()[0];
         const as = hostPc.getSenders().find((s) => s.track && s.track.kind === 'audio');
         if (as && na) await as.replaceTrack(na);
@@ -635,27 +689,36 @@ async function switchCaptureDisplay(displayIdx, fps = 30, maxW = 1920, maxH = 10
     sendHostInfo();
 }
 
-async function applyVideoParameters(quality = '720p', options = {}) {
+async function applyVideoParameters(quality = '1080p', options = {}) {
+    currentOfferQuality = quality || currentOfferQuality || '1080p';
+    if (options && typeof options === 'object') currentOfferOptions = { ...currentOfferOptions, ...options };
+    if (options && options.maxFps >= 10 && options.maxFps <= 60) activeCaptureFps = options.maxFps;
     if (!hostPc) return;
     const vs = hostPc.getSenders().find((s) => s.track && s.track.kind === 'video');
     if (!vs) return;
-    let maxBitrate = quality === '1080p' ? 5_500_000 : (quality === 'low-latency' ? 2_000_000 : 4_000_000);
-    let maxFramerate = (options && options.maxFps >= 10 && options.maxFps <= 60) ? options.maxFps : 30;
-    if (options && options.highQualityColor) maxBitrate = Math.max(maxBitrate, 5_000_000);
+    let maxBitrate = currentOfferQuality === 'low-latency' ? 2_500_000 : (currentOfferQuality === '720p' ? 5_500_000 : 8_000_000);
+    let minBitrate = currentOfferQuality === 'low-latency' ? 600_000 : 1_200_000;
+    if (currentOfferOptions && currentOfferOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
     try {
         const p = vs.getParameters();
-        p.degradationPreference = 'balanced';
+        p.degradationPreference = 'maintain-resolution';
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        p.encodings[0].scaleResolutionDownBy = 1.0;
+        p.encodings[0].minBitrate = minBitrate;
         p.encodings[0].maxBitrate = maxBitrate;
-        p.encodings[0].maxFramerate = maxFramerate;
+        p.encodings[0].maxFramerate = activeCaptureFps;
         await vs.setParameters(p);
     } catch (_) {}
 }
 
-function closeHostPeerConnection() {
+function closeHostPeerConnection(stopCapture = false) {
+    ipcRenderer.send('viewer-active', false);
     ipcRenderer.send('inject', { type: 'cursor-visibility', visible: true });
+    stopNoCursorHandle();
+    if (hostKeepaliveTimer) { clearInterval(hostKeepaliveTimer); hostKeepaliveTimer = null; }
+    if (hostRecoveryTimer) { clearTimeout(hostRecoveryTimer); hostRecoveryTimer = null; }
     if (hostStatsInterval) { clearInterval(hostStatsInterval); hostStatsInterval = null; }
-    if (statsEl) statsEl.textContent = 'Ready • Waiting';
+    if (statsEl) statsEl.textContent = 'Ready • 24x7';
     pendingHostIce = [];
     activeViewerId = null;
     if (inputChannel) { try { inputChannel.close(); } catch (_) {} inputChannel = null; }
@@ -664,30 +727,118 @@ function closeHostPeerConnection() {
         try { hostPc.onicecandidate = null; hostPc.onconnectionstatechange = null; hostPc.close(); } catch (_) {}
         hostPc = null;
     }
+    if (stopCapture && localStream) {
+        localStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+        localStream = null;
+    }
 }
 
-function createHostPeerConnection(targetId) {
-    closeHostPeerConnection();
-    activeViewerId = targetId;
+async function startOfferForViewer(viewerId, quality = '1080p', options = {}, iceRestart = false) {
+    if (!viewerId || !hostSocket || !hostSocket.connected) return;
+    currentOfferQuality = quality || '1080p';
+    currentOfferOptions = options || {};
+    if (options && typeof options.hideCursor === 'boolean') {
+        wantCursorHidden = options.hideCursor;
+    }
+    if (options && options.maxFps >= 10 && options.maxFps <= 60) {
+        activeCaptureFps = options.maxFps;
+    }
+
+    if (iceRestart && hostPc && hostPc.signalingState === 'stable') {
+        try {
+            const offer = await hostPc.createOffer({ iceRestart: true });
+            offer.sdp = tuneSdpForScreenShare(offer.sdp);
+            await hostPc.setLocalDescription(offer);
+            hostSocket.emit('signal-offer', { targetId: viewerId, offer });
+            return;
+        } catch (err) {
+            console.warn('[ICE restart failed, rebuilding PC]', err);
+        }
+    }
+
+    const keepCursorPref = wantCursorHidden;
+    closeHostPeerConnection(false);
+    wantCursorHidden = keepCursorPref;
+    activeViewerId = viewerId;
+
+    try {
+        const hasLiveGdm = localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live');
+        if (!hasLiveGdm) {
+            if (localStream) localStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+            localStream = await captureScreen(1920, 1080, activeCaptureFps);
+        }
+    } catch (err) {
+        setStatus('Capture Error', 'err');
+        return;
+    }
+
     hostPc = new RTCPeerConnection({ iceServers });
     hostPc.onicecandidate = (ev) => {
         if (ev.candidate && hostSocket && hostSocket.connected) {
-            hostSocket.emit('signal-ice', { targetId, candidate: ev.candidate });
+            hostSocket.emit('signal-ice', { targetId: viewerId, candidate: ev.candidate });
         }
     };
     hostPc.onconnectionstatechange = () => {
         if (!hostPc) return;
         const s = hostPc.connectionState;
         if (s === 'connected') {
+            if (hostRecoveryTimer) { clearTimeout(hostRecoveryTimer); hostRecoveryTimer = null; }
             setStatus('Viewer Connected', 'ok');
+            ipcRenderer.send('viewer-active', true);
+            applyVideoParameters(currentOfferQuality, currentOfferOptions);
             startHostStatsMonitor();
+        } else if (s === 'disconnected') {
+            if (hostRecoveryTimer) clearTimeout(hostRecoveryTimer);
+            hostRecoveryTimer = setTimeout(() => {
+                if (hostPc && hostPc.connectionState === 'disconnected' && activeViewerId) {
+                    setStatus('Healing stream...', 'ready');
+                    startOfferForViewer(activeViewerId, currentOfferQuality, currentOfferOptions, true);
+                }
+            }, 3500);
         } else if (s === 'failed') {
-            setStatus('Host Peer Failed', 'err');
-            closeHostPeerConnection();
-        } else if (s === 'closed') {
-            closeHostPeerConnection();
+            if (hostRecoveryTimer) clearTimeout(hostRecoveryTimer);
+            const target = activeViewerId;
+            if (target && hostSocket && hostSocket.connected) {
+                setStatus('Reconnecting stream...', 'ready');
+                hostRecoveryTimer = setTimeout(() => {
+                    if (activeViewerId === target) {
+                        startOfferForViewer(target, currentOfferQuality, currentOfferOptions, false);
+                    }
+                }, 600);
+            } else {
+                closeHostPeerConnection(true);
+            }
         }
     };
+
+    try {
+        const videoTrack = await getOrCreateVideoTrackForMode();
+        if (videoTrack) hostPc.addTrack(videoTrack, localStream);
+        const audioTrack = localStream && localStream.getAudioTracks()[0];
+        if (audioTrack) hostPc.addTrack(audioTrack, localStream);
+    } catch (err) {
+        localStream.getTracks().forEach((t) => hostPc.addTrack(t, localStream));
+    }
+
+    inputChannel = hostPc.createDataChannel('remote-input', { ordered: true });
+    inputChannel.onopen = () => {
+        sendHostInfo();
+        if (hostKeepaliveTimer) clearInterval(hostKeepaliveTimer);
+        hostKeepaliveTimer = setInterval(() => {
+            if (inputChannel && inputChannel.readyState === 'open') {
+                sendControlMessage({ type: 'keepalive', ts: Date.now() });
+            }
+        }, 5000);
+    };
+    inputChannel.onmessage = (ev) => { try { handleIncomingControlMessage(JSON.parse(ev.data)); } catch (_) {} };
+    fileChannel = hostPc.createDataChannel('file', { ordered: true });
+    setupFileChannel(fileChannel);
+
+    const offer = await hostPc.createOffer();
+    offer.sdp = tuneSdpForScreenShare(offer.sdp);
+    await hostPc.setLocalDescription(offer);
+    await applyVideoParameters(currentOfferQuality, currentOfferOptions);
+    hostSocket.emit('signal-offer', { targetId: viewerId, offer });
 }
 
 function startHostStatsMonitor() {
@@ -750,8 +901,14 @@ function startClipboardWatcher() {
 
 async function handleIncomingControlMessage(msg) {
     if (!msg || !msg.type) return;
+    if (msg.type === 'keepalive') return;
+    if (msg.type === 'cursor-visibility') {
+        wantCursorHidden = !msg.visible;
+        await applyHostVideoSource();
+        return;
+    }
     if (msg.type === 'switch-display' && typeof msg.displayIndex === 'number') return switchCaptureDisplay(msg.displayIndex);
-    if (msg.type === 'stream-options') return applyVideoParameters(msg.quality || '720p', msg);
+    if (msg.type === 'stream-options') return applyVideoParameters(msg.quality || currentOfferQuality || '1080p', msg);
     if (msg.type === 'clipboard' && hostConfig.clipboardSyncEnabled && typeof msg.text === 'string') {
         lastRemoteClipboardText = msg.text; lastClipboardText = msg.text;
         await ipcRenderer.invoke('write-clipboard', msg.text);
@@ -781,26 +938,8 @@ async function connectSocket() {
         reconnectionDelay: 1500
     });
 
-    hostSocket.on('connect', () => {
-        hostSocket.emit('fleet-register', {
-            fleetKey: hostConfig.fleetKey,
-            deviceId,
-            deviceName: hostConfig.deviceName,
-            platform: 'windows',
-            role: 'main',
-            sharing: !isSharingPaused,
-            roomId: deviceId,
-            capabilities: ['host', 'viewer', 'os-input', 'adb-provisioner'],
-            osVersion: 'Windows Desktop',
-            displays: displays.map((d) => ({ index: d.index, label: d.label, width: d.width, height: d.height }))
-        }, (res) => {
-            if (res && res.success) renderFleetDevices(res.devices);
-        });
-
-        if (isSharingPaused) {
-            setStatus('Online • Host Paused', 'ready');
-            return;
-        }
+    function ensureHostRoom() {
+        if (!hostSocket || !hostSocket.connected) return;
         hostSocket.emit('create-room', {
             deviceType: 'Windows Host',
             deviceName: hostConfig.deviceName,
@@ -809,10 +948,37 @@ async function connectSocket() {
             if (res && res.success) {
                 roomId = res.roomId;
                 showCode(roomId);
-                setStatus('Online • Fleet Ready', 'ok');
+                if (!activeViewerId) setStatus('Online • 24x7 Ready', 'ok');
             }
         });
+    }
+
+    hostSocket.on('connect', () => {
+        hostSocket.emit('fleet-register', {
+            fleetKey: hostConfig.fleetKey,
+            deviceId,
+            deviceName: hostConfig.deviceName,
+            platform: 'windows',
+            role: 'main',
+            sharing: true,
+            roomId: deviceId,
+            capabilities: ['host', 'viewer', 'os-input', 'adb-provisioner'],
+            osVersion: 'Windows Desktop',
+            displays: displays.map((d) => ({ index: d.index, label: d.label, width: d.width, height: d.height }))
+        }, (res) => {
+            if (res && res.success) renderFleetDevices(res.devices);
+        });
+
+        ensureHostRoom();
     });
+
+    if (roomKeepaliveTimer) clearInterval(roomKeepaliveTimer);
+    roomKeepaliveTimer = setInterval(() => {
+        if (hostSocket && hostSocket.connected) {
+            hostSocket.emit('keep-alive-ping');
+            if (!activeViewerId) ensureHostRoom();
+        }
+    }, 30000);
 
     hostSocket.on('connect_error', (err) => {
         setStatus(`Connecting (${err.message || 'retry'})...`, '');
@@ -821,26 +987,13 @@ async function connectSocket() {
     hostSocket.on('fleet-devices', (d) => renderFleetDevices(d.devices));
 
     hostSocket.on('fleet-start-share', async () => {
-        if (isSharingPaused) toggleShareBtn.click();
+        ensureHostRoom();
     });
 
     hostSocket.on('viewer-connected', async ({ viewerId, quality, options }) => {
-        if (isSharingPaused || !localStream) return;
         setStatus('Viewer joining...', 'ready');
-        createHostPeerConnection(viewerId);
-        localStream.getTracks().forEach((t) => hostPc.addTrack(t, localStream));
-        localStream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
-        await applyVideoParameters(quality || '720p', options || {});
-
-        inputChannel = hostPc.createDataChannel('remote-input', { ordered: true });
-        inputChannel.onopen = () => sendHostInfo();
-        inputChannel.onmessage = (ev) => { try { handleIncomingControlMessage(JSON.parse(ev.data)); } catch (_) {} };
-        fileChannel = hostPc.createDataChannel('file', { ordered: true });
-        setupFileChannel(fileChannel);
-
-        const offer = await hostPc.createOffer();
-        await hostPc.setLocalDescription(offer);
-        hostSocket.emit('signal-offer', { targetId: viewerId, offer });
+        wantCursorHidden = Boolean(options && options.hideCursor);
+        await startOfferForViewer(viewerId, quality || '1080p', options || {}, false);
     });
 
     hostSocket.on('signal-answer', async ({ answer }) => {
@@ -850,6 +1003,7 @@ async function connectSocket() {
                 const c = pendingHostIce.shift();
                 try { await hostPc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {}
             }
+            await applyVideoParameters(currentOfferQuality, currentOfferOptions);
         }
     });
 
@@ -863,8 +1017,9 @@ async function connectSocket() {
     hostSocket.on('quality-preference', async ({ quality, options }) => applyVideoParameters(quality, options || {}));
     hostSocket.on('remote-input-event', ({ eventData }) => handleIncomingControlMessage(eventData));
     hostSocket.on('viewer-disconnected', () => {
-        closeHostPeerConnection();
-        setStatus('Online • Fleet Ready', 'ok');
+        wantCursorHidden = false;
+        closeHostPeerConnection(true);
+        setStatus('Online • 24x7 Ready', 'ok');
     });
 }
 
@@ -974,13 +1129,7 @@ async function start() {
 
     await refreshDisplays();
     await warmUpAndLoadTurn(hostConfig.serverUrl);
-
-    try {
-        localStream = await captureScreen();
-    } catch (err) {
-        setStatus('Capture Failed', 'err');
-        hintEl.textContent = 'Screen capture failed. Check desktop permission.';
-    }
+    showCode(deviceId);
 
     startClipboardWatcher();
     connectSocket();
@@ -1006,30 +1155,6 @@ async function start() {
         if (activeDisplay) await switchCaptureDisplay(activeDisplay.index);
     });
     chkClipboard.addEventListener('change', () => ipcRenderer.invoke('save-host-config', { clipboardSyncEnabled: chkClipboard.checked }));
-
-    toggleShareBtn.addEventListener('click', async () => {
-        if (!isSharingPaused) {
-            isSharingPaused = true;
-            toggleShareBtn.textContent = 'Start Sharing';
-            toggleShareBtn.className = 'btn btn-primary';
-            closeHostPeerConnection();
-            if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
-            if (hostSocket && hostSocket.connected && roomId) {
-                hostSocket.emit('stop-hosting', { roomId, reason: 'HOST_STOPPED_SHARING' });
-            }
-            setStatus('Host Sharing Paused', 'ready');
-        } else {
-            isSharingPaused = false;
-            toggleShareBtn.textContent = 'Stop Sharing';
-            toggleShareBtn.className = 'btn btn-danger';
-            localStream = await captureScreen();
-            if (hostSocket && hostSocket.connected) {
-                hostSocket.emit('create-room', { deviceType: 'Windows Host', deviceName: hostConfig.deviceName, roomId: deviceId }, (res) => {
-                    if (res && res.success) { roomId = res.roomId; showCode(roomId); setStatus('Online • Fleet Ready', 'ok'); }
-                });
-            }
-        }
-    });
 
     reshareHostBtn.addEventListener('click', () => switchCaptureDisplay(activeDisplay ? activeDisplay.index : 0));
     copyCodeBtn.addEventListener('click', () => {

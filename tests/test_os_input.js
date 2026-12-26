@@ -1,5 +1,7 @@
 const assert = require('assert');
+const path = require('path');
 const osInput = require('../host-app/os-input');
+const { tuneSdpForScreenShare, resolveGrabBinary } = require('../host-app/nocursor-capture');
 const { OSInputController, mapCoordsToBounds, clampRelativeDelta, buildSendKeys } = osInput;
 
 console.log('=== HOST OS-INPUT UNIT TEST SUITE ===');
@@ -57,9 +59,16 @@ assert.strictEqual(writes[6], 'ku;46;1');
 assert.strictEqual(writes[7], 'ku;164;0');
 assert.strictEqual(writes[8], 'ku;162;0');
 assert.strictEqual(writes[9], 'dblclick;0.5;0.5;left');
-assert.strictEqual(writes[10], 'hidecursor');
+assert.strictEqual(writes[10], 'showcursor');
 assert.strictEqual(writes[11], 'showcursor');
 assert.strictEqual(writes.length, 12, 'Disabled controller must ignore incoming click');
+
+// 5. Cursor-free capture binary & SDP clarity tuning
+const grabBin = resolveGrabBinary(path.join(__dirname, '../host-app'));
+assert.ok(grabBin && grabBin.endsWith('nocursor-grab.exe'), 'nocursor-grab.exe must exist');
+const tuned = tuneSdpForScreenShare('v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=fmtp:96 level-asymmetry-allowed=1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fmtp:111 minptime=10\r\n');
+assert.ok(tuned.includes('level-asymmetry-allowed=1;x-google-min-bitrate=1500;x-google-start-bitrate=4000;x-google-max-bitrate=8000'));
+assert.ok(!tuned.includes('minptime=10;x-google-min-bitrate'), 'Audio fmtp must not get video bitrate overrides');
 
 console.log('=== ALL HOST OS-INPUT UNIT TESTS PASSED ===');
 if (osInput.ps) osInput.ps.kill();

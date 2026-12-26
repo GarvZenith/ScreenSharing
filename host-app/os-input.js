@@ -369,7 +369,9 @@ while ($true) {
         if (!this.enabled || !d || !d.type) return;
         switch (d.type) {
             case 'cursor-visibility':
-                if (d.visible) this.showCursor(); else this.hideCursor(); break;
+                // Stream cursor hiding is handled by capture layer so the physical laptop cursor stays visible.
+                this.showCursor();
+                break;
             case 'mousemove':
             case 'touchmove':
                 this.move(d.xPercent, d.yPercent); break;

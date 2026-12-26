@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, screen, clipboard, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativeImage, screen, clipboard, dialog, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -125,7 +125,18 @@ ipcMain.handle('svc-save-file', async (_e, { name, buffer }) => {
     } catch (_) { return null; }
 });
 
+let svcDisplayBlockerId = null;
 ipcMain.on('svc-inject', (_e, eventData) => osInput.handleEvent(eventData));
+ipcMain.on('svc-viewer-active', (_e, active) => {
+    if (active) {
+        if (svcDisplayBlockerId === null || !powerSaveBlocker.isStarted(svcDisplayBlockerId)) {
+            svcDisplayBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+        }
+    } else if (svcDisplayBlockerId !== null) {
+        try { powerSaveBlocker.stop(svcDisplayBlockerId); } catch (_) {}
+        svcDisplayBlockerId = null;
+    }
+});
 ipcMain.on('svc-hide', () => { if (workerWin && !workerWin.isDestroyed()) workerWin.hide(); });
 ipcMain.on('svc-status', (_e, statusText) => {
     console.log('[SVC]', statusText);
@@ -182,6 +193,8 @@ if (!gotLock) {
     });
 
     app.whenReady().then(() => {
+        try { powerSaveBlocker.start('prevent-app-suspension'); } catch (_) {}
+        osInput.showCursor();
         // Apply auto-start by default on first run
         const cfg = loadConfig();
         if (cfg.autoStart && app.isPackaged) {

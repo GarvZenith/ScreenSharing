@@ -311,7 +311,39 @@ io.on('connection', (socket) => {
     socket.on('join-room', (rawPayload, callback) => {
         const payload = unwrapPayload(rawPayload);
         const { roomId, deviceType, quality, options } = payload;
-        const room = rooms.get(roomId);
+        let room = rooms.get(roomId);
+
+        // If the room wasn't recreated yet (e.g., server restart) but the permanent device
+        // is currently online in Fleet, auto-restore its room so 1-tap connect never requires re-entering a code.
+        if (!room && roomId) {
+            for (const fmap of fleets.values()) {
+                for (const rec of fmap.values()) {
+                    if (rec.online && rec.socketId && (rec.roomId === roomId || rec.deviceId === roomId)) {
+                        const restored = {
+                            hostSocketId: rec.socketId,
+                            deviceType: rec.platform === 'windows' ? 'Windows Host' : 'Android Host',
+                            deviceName: rec.deviceName || 'Device',
+                            viewers: new Set(),
+                            createdAt: new Date(),
+                            disconnectTimer: null
+                        };
+                        rooms.set(roomId, restored);
+                        rec.sharing = true;
+                        rec.roomId = roomId;
+                        const hostSock = io.sockets.sockets.get(rec.socketId);
+                        if (hostSock) {
+                            hostSock.join(roomId);
+                            hostSock.roomId = roomId;
+                            hostSock.isHost = true;
+                        }
+                        room = restored;
+                        console.log(`[Room Auto-Restored] Room ${roomId} restored for online Fleet host ${rec.deviceName}`);
+                        break;
+                    }
+                }
+                if (room) break;
+            }
+        }
 
         if (!room) {
             if (typeof callback === 'function') {
