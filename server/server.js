@@ -59,10 +59,10 @@ app.get('/api/version', (req, res) => {
     const host = req.get('host');
     res.json({
         android: {
-            versionCode: 4,
-            versionName: "1.1.0",
+            versionCode: 5,
+            versionName: "1.1.1",
             downloadUrl: process.env.ANDROID_APK_URL || `${proto}://${host}/download/app-release.apk`,
-            changelog: "Added full remote viewer tools, touchpad/relative mouse mode, clipboard & file transfer, QR pairing, and latency fixes."
+            changelog: "v1.1.1: 1080p stream clarity fix, idle keepalive/auto-recovery, cursor-free Touch capture support, and 24x7 host compatibility."
         },
         desktop: {
             version: "1.1.0",
