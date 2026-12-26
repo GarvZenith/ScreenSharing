@@ -653,6 +653,7 @@ async function applyVideoParameters(quality = '720p', options = {}) {
 }
 
 function closeHostPeerConnection() {
+    ipcRenderer.send('inject', { type: 'cursor-visibility', visible: true });
     if (hostStatsInterval) { clearInterval(hostStatsInterval); hostStatsInterval = null; }
     if (statsEl) statsEl.textContent = 'Ready • Waiting';
     pendingHostIce = [];

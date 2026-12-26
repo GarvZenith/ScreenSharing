@@ -456,4 +456,5 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     isQuitting = true;
+    osInput.showCursor();
 });

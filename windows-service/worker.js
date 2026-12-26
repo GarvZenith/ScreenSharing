@@ -93,6 +93,7 @@ function sendHostInfo() {
 }
 
 function closePeer(stopStream = true) {
+    ipcRenderer.send('svc-inject', { type: 'cursor-visibility', visible: true });
     if (inputChannel) { try { inputChannel.close(); } catch (_) {} inputChannel = null; }
     if (fileChannel) { try { fileChannel.close(); } catch (_) {} fileChannel = null; }
     if (peerConnection) {

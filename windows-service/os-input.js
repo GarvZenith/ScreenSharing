@@ -156,6 +156,28 @@ public class WinInput {
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] public static extern IntPtr CreateCursor(IntPtr hInst, int xHot, int yHot, int nWidth, int nHeight, byte[] pvANDPlane, byte[] pvXORPlane);
+    [DllImport("user32.dll")] public static extern bool SetSystemCursor(IntPtr hcur, uint id);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+    private static readonly uint[] CursorIds = new uint[] {
+        32512,32513,32514,32515,32516,32640,32641,32642,32643,32644,32645,32646,32648,32649,32650,32651
+    };
+
+    public static void HideCursor() {
+        int w = 32; int h = 32; int n = (w * h) / 8;
+        byte[] andPlane = new byte[n];
+        byte[] xorPlane = new byte[n];
+        for (int i = 0; i < n; i++) { andPlane[i] = 0xFF; xorPlane[i] = 0x00; }
+        foreach (uint id in CursorIds) {
+            IntPtr c = CreateCursor(IntPtr.Zero, 0, 0, w, h, andPlane, xorPlane);
+            if (c != IntPtr.Zero) SetSystemCursor(c, id);
+        }
+    }
+
+    public static void ShowCursor() {
+        SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0);
+    }
 
     public static void SendUnicodeString(string s) {
         if (string.IsNullOrEmpty(s)) return;
@@ -224,6 +246,8 @@ while ($true) {
         }
         continue
     }
+    if ($cmd -eq 'hidecursor') { [WinInput]::HideCursor(); continue }
+    if ($cmd -eq 'showcursor') { [WinInput]::ShowCursor(); continue }
     if ($cmd -eq 'rel') {
         $dx = [int]$parts[1]; $dy = [int]$parts[2]
         $rawMode = ($parts.Length -gt 3 -and $parts[3] -eq '1')
@@ -334,35 +358,18 @@ while ($true) {
     }
 
     hideCursor() {
-        this._runPS(`
-Add-Type -Name CurH -Namespace Win -MemberDefinition @"
-[DllImport("user32.dll")] public static extern IntPtr CreateCursor(IntPtr hInst, int xHot, int yHot, int nWidth, int nHeight, byte[] pvANDPlane, byte[] pvXORPlane);
-[DllImport("user32.dll")] public static extern bool SetSystemCursor(IntPtr hcur, uint id);
-"@
-$ids = 32512,32513,32514,32515,32516,32640,32641,32642,32643,32644,32645,32646,32648,32649,32650,32651
-$w=32; $h=32; $n=[int]($w*$h/8)
-$and = New-Object byte[] $n
-$xor = New-Object byte[] $n
-for($i=0;$i -lt $n;$i++){ $and[$i]=0xFF; $xor[$i]=0x00 }
-foreach($id in $ids){
-  $c=[Win.CurH]::CreateCursor([IntPtr]::Zero,0,0,$w,$h,$and,$xor)
-  if($c -ne [IntPtr]::Zero){ [void][Win.CurH]::SetSystemCursor($c,[uint32]$id) }
-}
-`);
+        this._write('hidecursor');
     }
 
     showCursor() {
-        this._runPS(`
-Add-Type -Name CurS -Namespace Win2 -MemberDefinition @"
-[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
-"@
-[void][Win2.CurS]::SystemParametersInfo(0x0057,0,[IntPtr]::Zero,0)
-`);
+        this._write('showcursor');
     }
 
     handleEvent(d) {
         if (!this.enabled || !d || !d.type) return;
         switch (d.type) {
+            case 'cursor-visibility':
+                if (d.visible) this.showCursor(); else this.hideCursor(); break;
             case 'mousemove':
             case 'touchmove':
                 this.move(d.xPercent, d.yPercent); break;

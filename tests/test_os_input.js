@@ -40,6 +40,8 @@ ctrl.handleEvent({ type: 'mousemove_rel', dx: 15, dy: -8, raw: true });
 ctrl.handleEvent({ type: 'text', text: 'Hello!@# 123\n' });
 ctrl.handleEvent({ type: 'key_combo', codes: ['ControlLeft', 'AltLeft', 'Delete'] });
 ctrl.handleEvent({ type: 'dblclick', xPercent: 0.5, yPercent: 0.5 });
+ctrl.handleEvent({ type: 'cursor-visibility', visible: false });
+ctrl.handleEvent({ type: 'cursor-visibility', visible: true });
 
 // Disable remote control -> events must be blocked
 ctrl.setEnabled(false);
@@ -55,7 +57,9 @@ assert.strictEqual(writes[6], 'ku;46;1');
 assert.strictEqual(writes[7], 'ku;164;0');
 assert.strictEqual(writes[8], 'ku;162;0');
 assert.strictEqual(writes[9], 'dblclick;0.5;0.5;left');
-assert.strictEqual(writes.length, 10, 'Disabled controller must ignore incoming click');
+assert.strictEqual(writes[10], 'hidecursor');
+assert.strictEqual(writes[11], 'showcursor');
+assert.strictEqual(writes.length, 12, 'Disabled controller must ignore incoming click');
 
 console.log('=== ALL HOST OS-INPUT UNIT TESTS PASSED ===');
 if (osInput.ps) osInput.ps.kill();
