@@ -37,8 +37,14 @@ class AgentInputController(
             "mouseup", "touchend" -> {
                 val x = px(e); val y = py(e)
                 val dt = System.currentTimeMillis() - downTime
-                if (!moved && dt < 450L) AgentAccessibilityService.instance?.tap(x, y)
-                else if (moved) AgentAccessibilityService.instance?.swipe(startX, startY, x, y, dt.coerceIn(120L, 600L))
+                if (!moved && dt < 450L) {
+                    AgentAccessibilityService.instance?.tap(x, y)
+                } else if (!moved) {
+                    // Long-press hold on touch
+                    AgentAccessibilityService.instance?.swipe(startX, startY, startX, startY + 1f, dt.coerceIn(500L, 1200L))
+                } else {
+                    AgentAccessibilityService.instance?.swipe(startX, startY, x, y, dt.coerceIn(100L, 900L))
+                }
             }
             "click", "dblclick" -> AgentAccessibilityService.instance?.tap(px(e), py(e))
             "scroll" -> {

@@ -173,6 +173,30 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         dm?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
     }
 
+    private fun applyQualityPreset(quality: String) {
+        when (quality) {
+            "1080p" -> { activeMaxW = 1080; activeMaxH = 2400; activeFps = 30 }
+            "low-latency" -> { activeMaxW = 544; activeMaxH = 1200; activeFps = 30 }
+            else -> { activeMaxW = AgentConfig.CAPTURE_MAX_W; activeMaxH = AgentConfig.CAPTURE_MAX_H; activeFps = AgentConfig.CAPTURE_FPS }
+        }
+        updateCaptureSize()
+    }
+
+    private fun sendAgentHostInfo() {
+        val m = realMetrics()
+        val accRunning = AgentAccessibilityService.isRunning()
+        webRtc?.sendInput(
+            JSONObject()
+                .put("type", "host-info")
+                .put("platform", "android")
+                .put("deviceName", AgentConfig.getDeviceName(this))
+                .put("width", m.widthPixels)
+                .put("height", m.heightPixels)
+                .put("accessibilityOn", accRunning)
+                .put("controlAvailable", accRunning)
+        )
+    }
+
     private fun updateCaptureSize() {
         val m = realMetrics()
         inputCtrl?.screenW = m.widthPixels
@@ -235,6 +259,7 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
             onStartShareRequested(deviceType, quality)
             return
         }
+        applyQualityPreset(quality)
         val srvUrl = AgentConfig.getServerUrl(this)
         thread {
             val ice = AgentWebRtcCore.loadIceServers(srvUrl)
@@ -245,10 +270,14 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
                     iceServers = ice,
                     signaling = signaling!!,
                     localVideoTrack = track,
-                    onInputEvent = { json -> inputCtrl?.handle(json) },
+                    onInputEvent = { json ->
+                        if (json.optString("type") == "request-host-info") sendAgentHostInfo()
+                        else inputCtrl?.handle(json)
+                    },
                     onConnectionState = { st ->
                         promoteForeground(withMediaProjection = true, text = "Streaming ($st)")
-                    }
+                    },
+                    onInputChannelOpen = { sendAgentHostInfo() }
                 )
                 webRtc = client
                 client.startOffer(quality)
@@ -259,7 +288,10 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
     override fun onRemoteAnswer(senderId: String, sdp: SessionDescription) { webRtc?.onRemoteAnswer(sdp) }
     override fun onRemoteIce(senderId: String, candidate: IceCandidate) { webRtc?.onRemoteIce(candidate) }
     override fun onViewerDisconnected(viewerId: String) { webRtc?.close(); webRtc = null }
-    override fun onQualityPreference(quality: String) { webRtc?.setTargetQuality(quality) }
+    override fun onQualityPreference(quality: String) {
+        applyQualityPreset(quality)
+        webRtc?.setTargetQuality(quality)
+    }
     override fun onRelayInput(senderId: String, eventData: JSONObject) { inputCtrl?.handle(eventData) }
 
     override fun onDestroy() {

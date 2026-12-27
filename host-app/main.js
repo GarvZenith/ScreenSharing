@@ -246,6 +246,8 @@ ipcMain.handle('adb-provision-agent', async (_e, { serial, fleetKey, serverUrl }
             { name: 'PROJECT_MEDIA', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'PROJECT_MEDIA', 'allow'] },
             { name: 'SYSTEM_ALERT_WINDOW', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'SYSTEM_ALERT_WINDOW', 'allow'] },
             { name: 'ACCESS_RESTRICTED_SETTINGS', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'ACCESS_RESTRICTED_SETTINGS', 'allow'] },
+            { name: 'MAIN_PROJECT_MEDIA', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.android', 'PROJECT_MEDIA', 'allow'] },
+            { name: 'MAIN_ACCESS_RESTRICTED_SETTINGS', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.android', 'ACCESS_RESTRICTED_SETTINGS', 'allow'] },
             { name: 'deviceidle whitelist', args: ['-s', serial, 'shell', 'dumpsys', 'deviceidle', 'whitelist', '+com.streamlink.agent'] }
         ];
         let appOpsRestricted = false;
@@ -266,19 +268,21 @@ ipcMain.handle('adb-provision-agent', async (_e, { serial, fleetKey, serverUrl }
             logs.push('Android 14/15 hint: Enable "Disable permission monitoring" in Developer Options to allow automated AppOps grants over ADB.');
         }
 
-        // Preserve existing enabled accessibility services and append StreamLink Agent
+        // Preserve existing enabled accessibility services and append both StreamLink Agent and Main App Accessibility
         try {
             const cur = (await runAdb(adbBin, ['-s', serial, 'shell', 'settings', 'get', 'secure', 'enabled_accessibility_services'], 5000)).trim();
-            const svcComp = 'com.streamlink.agent/.AgentAccessibilityService';
-            let nextVal = svcComp;
-            if (cur && cur !== 'null' && !cur.includes(svcComp)) {
-                nextVal = `${cur}:${svcComp}`;
-            } else if (cur && cur.includes(svcComp)) {
-                nextVal = cur;
-            }
+            const parts = (cur && cur !== 'null') ? cur.split(':').filter(Boolean) : [];
+            const agentComp = 'com.streamlink.agent/.AgentAccessibilityService';
+            const mainComp = 'com.streamlink.android/.input.RemoteInputAccessibilityService';
+            if (!parts.includes(agentComp)) parts.push(agentComp);
+            try {
+                const mainPkg = await runAdb(adbBin, ['-s', serial, 'shell', 'pm', 'path', 'com.streamlink.android'], 5000);
+                if (mainPkg.includes('package:') && !parts.includes(mainComp)) parts.push(mainComp);
+            } catch (_) {}
+            const nextVal = parts.join(':');
             await runAdb(adbBin, ['-s', serial, 'shell', 'settings', 'put', 'secure', 'enabled_accessibility_services', nextVal], 5000);
             await runAdb(adbBin, ['-s', serial, 'shell', 'settings', 'put', 'secure', 'accessibility_enabled', '1'], 5000);
-            logs.push('Accessibility & permissions configured over USB.');
+            logs.push('Accessibility & permissions configured over USB for Agent & Main App.');
         } catch (err) {
             logs.push(`Accessibility note: ${err.message}`);
         }

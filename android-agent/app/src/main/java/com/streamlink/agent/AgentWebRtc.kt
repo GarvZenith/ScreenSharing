@@ -66,9 +66,11 @@ class AgentWebRtcClient(
     private val signaling: AgentSignaling,
     private val localVideoTrack: VideoTrack?,
     private val onInputEvent: (JSONObject) -> Unit,
-    private val onConnectionState: (String) -> Unit
+    private val onConnectionState: (String) -> Unit,
+    private val onInputChannelOpen: (() -> Unit)? = null
 ) {
     private var pc: PeerConnection? = null
+    private var inputChannel: DataChannel? = null
     private val queuedIce = CopyOnWriteArrayList<IceCandidate>()
     @Volatile private var remoteSdpSet = false
     private var maxBitrateBps = AgentConfig.MAX_BITRATE_BPS
@@ -104,9 +106,12 @@ class AgentWebRtcClient(
 
     private fun hookDataChannel(dc: DataChannel) {
         if (dc.label() != "remote-input") return
+        inputChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(p: Long) {}
-            override fun onStateChange() {}
+            override fun onStateChange() {
+                if (dc.state() == DataChannel.State.OPEN) onInputChannelOpen?.invoke()
+            }
             override fun onMessage(buf: DataChannel.Buffer) {
                 if (buf.binary) return
                 val bytes = ByteArray(buf.data.remaining())
@@ -114,6 +119,31 @@ class AgentWebRtcClient(
                 try { onInputEvent(JSONObject(String(bytes, StandardCharsets.UTF_8))) } catch (_: Exception) {}
             }
         })
+    }
+
+    fun sendInput(event: JSONObject) {
+        val dc = inputChannel
+        if (dc != null && dc.state() == DataChannel.State.OPEN) {
+            val bytes = event.toString().toByteArray(StandardCharsets.UTF_8)
+            dc.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap(bytes), false))
+        }
+    }
+
+    private fun tuneOfferSdp(sdp: String): String {
+        val lines = sdp.split("\r\n")
+        var inVideo = false
+        val out = ArrayList<String>(lines.size)
+        for (line in lines) {
+            var next = line
+            if (next.startsWith("m=")) inVideo = next.startsWith("m=video")
+            if (inVideo && next.startsWith("a=fmtp:")) {
+                if (!next.contains("x-google-min-bitrate")) next += ";x-google-min-bitrate=1200"
+                if (!next.contains("x-google-start-bitrate")) next += ";x-google-start-bitrate=3000"
+                if (!next.contains("x-google-max-bitrate")) next += ";x-google-max-bitrate=6000"
+            }
+            out.add(next)
+        }
+        return out.joinToString("\r\n")
     }
 
     fun startOffer(quality: String) {
@@ -131,9 +161,10 @@ class AgentWebRtcClient(
             }
         } catch (_: Exception) {}
         p.createOffer(object : SdpObserver {
-            override fun onCreateSuccess(sdp: SessionDescription) {
-                p.setLocalDescription(NoopSdp(), sdp)
-                signaling.sendOffer(remoteId, sdp)
+            override fun onCreateSuccess(rawSdp: SessionDescription) {
+                val tuned = SessionDescription(rawSdp.type, tuneOfferSdp(rawSdp.description))
+                p.setLocalDescription(NoopSdp(), tuned)
+                signaling.sendOffer(remoteId, tuned)
             }
             override fun onSetSuccess() {}
             override fun onCreateFailure(e: String) { Log.e("AgentWebRtc", "Offer err: $e") }
@@ -164,8 +195,8 @@ class AgentWebRtcClient(
 
     fun setTargetQuality(q: String) {
         when (q) {
-            "1080p" -> { maxBitrateBps = 2_500_000; maxFps = 30 }
-            "low-latency" -> { maxBitrateBps = 1_000_000; maxFps = 30 }
+            "1080p" -> { maxBitrateBps = 5_500_000; maxFps = 30 }
+            "low-latency" -> { maxBitrateBps = 1_800_000; maxFps = 30 }
             else -> { maxBitrateBps = AgentConfig.MAX_BITRATE_BPS; maxFps = AgentConfig.CAPTURE_FPS }
         }
         applyBitrate()
@@ -175,10 +206,11 @@ class AgentWebRtcClient(
         val sender = pc?.senders?.firstOrNull { it.track()?.kind() == "video" } ?: return
         try {
             val params = sender.parameters
-            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
             params.encodings.forEach { enc ->
+                enc.scaleResolutionDownBy = 1.0
                 enc.maxBitrateBps = maxBitrateBps
-                enc.minBitrateBps = 250_000
+                enc.minBitrateBps = 900_000
                 enc.maxFramerate = maxFps
             }
             sender.parameters = params

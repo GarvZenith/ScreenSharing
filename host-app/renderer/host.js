@@ -46,6 +46,9 @@ const vMuteBtn = document.getElementById('vMuteBtn');
 const vShortcutSelect = document.getElementById('vShortcutSelect');
 const vFullscreenBtn = document.getElementById('vFullscreenBtn');
 const vDisconnectBtn = document.getElementById('vDisconnectBtn');
+const viewerFsOverlay = document.getElementById('viewerFsOverlay');
+const vExitFullscreenBtn = document.getElementById('vExitFullscreenBtn');
+const vFsDisconnectBtn = document.getElementById('vFsDisconnectBtn');
 
 // Host View
 const codeEl = document.getElementById('code');
@@ -131,6 +134,7 @@ let viewerHostId = null;
 let viewerTouchMode = false;
 let viewerDragging = false;
 let activeSessionToken = 0;
+let viewerControlBlocked = false;
 
 // ADB state
 let selectedAdbSerial = null;
@@ -260,7 +264,7 @@ function renderFleetDevices(devices) {
 }
 
 function connectToFleetDevice(dev) {
-    const quality = viewerQualitySelect.value || '720p';
+    const quality = viewerQualitySelect.value || '1080p';
     switchTab('viewer');
     if (dev.sharing && dev.roomId) {
         startIntegratedViewer(dev.roomId, quality, dev.deviceName);
@@ -373,10 +377,11 @@ function teardownViewer(statusText = 'Ready • Session Ended', state = 'ready')
     setViewerUiStatus(statusText, state);
 }
 
-function startIntegratedViewer(targetRoomCode, quality = '720p', label = '') {
+function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
     teardownViewer(`Connecting to ${label || targetRoomCode}...`, '');
     const myToken = activeSessionToken;
     viewerRoomId = targetRoomCode;
+    viewerControlBlocked = false;
 
     viewerSocket = io(hostConfig.serverUrl, {
         transports: ['polling', 'websocket'],
@@ -431,18 +436,45 @@ function startIntegratedViewer(targetRoomCode, quality = '720p', label = '') {
             if (!viewerPc || myToken !== activeSessionToken) return;
             const st = viewerPc.connectionState;
             if (st === 'connected') {
-                setViewerUiStatus(`Live • ${label || targetRoomCode}`, 'ok');
+                setViewerUiStatus(
+                    viewerControlBlocked ? `View Only • Enable Accessibility on Phone` : `Live • ${label || targetRoomCode}`,
+                    viewerControlBlocked ? '' : 'ok'
+                );
+                sendViewerInput({ type: 'request-host-info' });
                 startViewerStatsLoop(myToken);
             } else if (st === 'failed') {
                 setViewerUiStatus('Connection failed — retrying...', 'err');
             }
         };
 
+        const handleViewerHostMessage = (msg) => {
+            if (!msg || myToken !== activeSessionToken) return;
+            if (msg.type === 'host-info') {
+                if (msg.platform === 'android' && !viewerTouchMode) {
+                    viewerTouchMode = true;
+                    vToggleTouchBtn.textContent = 'Mode: Touch';
+                }
+                if (msg.controlAvailable === false) {
+                    viewerControlBlocked = true;
+                    setViewerUiStatus('View Only • Enable Accessibility on Phone (or USB ADB Tool)', '');
+                } else if (msg.controlAvailable === true) {
+                    viewerControlBlocked = false;
+                    setViewerUiStatus(`Live • ${label || targetRoomCode}`, 'ok');
+                }
+            }
+        };
+
         viewerPc.ondatachannel = (ev) => {
             if (ev.channel.label === 'remote-input') {
                 viewerInputCh = ev.channel;
+                viewerInputCh.onopen = () => sendViewerInput({ type: 'request-host-info' });
+                viewerInputCh.onmessage = (msgEv) => {
+                    try { handleViewerHostMessage(JSON.parse(msgEv.data)); } catch (_) {}
+                };
             }
         };
+        viewerSocket.off('remote-input-event');
+        viewerSocket.on('remote-input-event', ({ eventData }) => handleViewerHostMessage(eventData));
 
         await viewerPc.setRemoteDescription(new RTCSessionDescription(offer));
         while (pendingViewerIce.length > 0) {
@@ -537,6 +569,11 @@ viewerCanvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 viewerCanvas.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.fullscreenElement === viewerStage) {
+        e.preventDefault();
+        document.exitFullscreen().catch(() => {});
+        return;
+    }
     if (!viewerPc) return;
     e.preventDefault();
     if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -559,8 +596,25 @@ vMuteBtn.addEventListener('click', () => {
     vMuteBtn.textContent = viewerVideo.muted ? 'Audio: Muted' : 'Audio: On';
 });
 vFullscreenBtn.addEventListener('click', () => {
-    if (document.fullscreenElement) document.exitFullscreen();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else viewerStage.requestFullscreen().catch(() => {});
+});
+if (vExitFullscreenBtn) {
+    vExitFullscreenBtn.addEventListener('click', () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    });
+}
+if (vFsDisconnectBtn) {
+    vFsDisconnectBtn.addEventListener('click', () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        teardownViewer('Ready • Session Ended', 'ready');
+    });
+}
+document.addEventListener('fullscreenchange', () => {
+    const isFs = document.fullscreenElement === viewerStage;
+    if (viewerFsOverlay) viewerFsOverlay.style.display = isFs ? 'flex' : 'none';
+    vFullscreenBtn.textContent = isFs ? 'Exit Fullscreen' : 'Fullscreen';
+    syncViewerCanvasSize();
 });
 vDisconnectBtn.addEventListener('click', () => teardownViewer('Ready • Session Ended', 'ready'));
 vShortcutSelect.addEventListener('change', () => {
@@ -1138,7 +1192,7 @@ async function start() {
         const code = (quickCodeInput.value || '').trim();
         if (!/^\d{6}$/.test(code)) { fileToast('Enter a valid 6-digit device code'); return; }
         switchTab('viewer');
-        startIntegratedViewer(code, viewerQualitySelect.value || '720p', `Device ${code}`);
+        startIntegratedViewer(code, viewerQualitySelect.value || '1080p', `Device ${code}`);
     });
     openViewerBtn.addEventListener('click', () => ipcRenderer.invoke('open-viewer-window', hostConfig.serverUrl));
     refreshFleetBtn.addEventListener('click', () => {

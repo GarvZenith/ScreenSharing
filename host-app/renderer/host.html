@@ -295,8 +295,8 @@
           <div class="quick-connect">
             <input id="quickCodeInput" type="text" maxlength="6" placeholder="Enter 6-digit code (e.g. 411667)" style="width:230px;font-family:Consolas,monospace;letter-spacing:2px;" />
             <select id="viewerQualitySelect">
-              <option value="1080p">1080p Smooth HD</option>
-              <option value="720p" selected>720p Balanced</option>
+              <option value="1080p" selected>1080p Smooth HD</option>
+              <option value="720p">720p Balanced</option>
               <option value="low-latency">Low Latency Fast</option>
             </select>
             <button id="quickConnectBtn" class="btn btn-primary">Connect &amp; Control</button>
@@ -340,6 +340,10 @@
           <div id="viewerStage" class="viewer-stage">
             <video id="viewerVideo" autoplay playsinline></video>
             <canvas id="viewerCanvas" tabindex="0"></canvas>
+            <div id="viewerFsOverlay" style="display:none;position:absolute;top:12px;right:14px;z-index:20;gap:8px;align-items:center;background:rgba(15,23,42,0.88);padding:6px 10px;border-radius:10px;border:1px solid #334155;backdrop-filter:blur(6px);">
+              <button id="vExitFullscreenBtn" class="btn btn-outline btn-sm">Exit Fullscreen (Esc)</button>
+              <button id="vFsDisconnectBtn" class="btn btn-danger btn-sm">Disconnect</button>
+            </div>
             <div id="viewerEmptyHint" class="viewer-placeholder">
               <div style="font-size:15px;font-weight:700;color:#cbd5e1;margin-bottom:6px;">No Active Remote Session</div>
               <div>Select an online Windows PC, Second Laptop, or Android Phone from <b>My Fleet Devices</b>.</div>
