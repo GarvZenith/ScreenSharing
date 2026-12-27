@@ -81,6 +81,8 @@ class OSInputController {
         this.ps = null;
         this.displayBounds = null; // { x, y, width, height } in physical pixels
         this.enabled = true;
+        this.lastVolume = { volume: 50, muted: false };
+        this.onVolumeState = null;
         if (process.platform === 'win32' && !options.noSpawn) {
             this.initPowerShell();
         }
@@ -203,6 +205,76 @@ public class WinInput {
         }
     }
 }
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr pNotify);
+    int UnregisterControlChangeNotify(IntPtr pNotify);
+    int GetChannelCount(out uint pnChannelCount);
+    int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
+    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+    int GetMasterVolumeLevel(out float pfLevelDB);
+    int GetMasterVolumeLevelScalar(out float pfLevel);
+    int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
+    int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+    int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+    int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+    int GetMute(out bool pbMute);
+}
+
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMMDevice {
+    int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+}
+
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMMDeviceEnumerator {
+    int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+    int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+}
+
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+public class MMDeviceEnumeratorCom {}
+
+public class WinAudio {
+    private static IAudioEndpointVolume GetVol() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+        IMMDevice dev;
+        Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
+        object obj;
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        Marshal.ThrowExceptionForHR(dev.Activate(ref iid, 23, IntPtr.Zero, out obj));
+        return (IAudioEndpointVolume)obj;
+    }
+    public static string StateLine() {
+        float f; Marshal.ThrowExceptionForHR(GetVol().GetMasterVolumeLevelScalar(out f));
+        bool m; Marshal.ThrowExceptionForHR(GetVol().GetMute(out m));
+        int pct = (int)Math.Round(f * 100f);
+        return "VOL;" + pct + ";" + (m ? "1" : "0");
+    }
+    public static string SetPercent(int pct) {
+        float f = Math.Max(0f, Math.Min(1f, pct / 100f));
+        var v = GetVol();
+        Marshal.ThrowExceptionForHR(v.SetMasterVolumeLevelScalar(f, Guid.Empty));
+        if (pct > 0) { try { v.SetMute(false, Guid.Empty); } catch {} }
+        return StateLine();
+    }
+    public static string StepPercent(int delta) {
+        float f; Marshal.ThrowExceptionForHR(GetVol().GetMasterVolumeLevelScalar(out f));
+        int next = Math.Max(0, Math.Min(100, (int)Math.Round(f * 100f) + delta));
+        return SetPercent(next);
+    }
+    public static string SetMute(bool m) {
+        Marshal.ThrowExceptionForHR(GetVol().SetMute(m, Guid.Empty));
+        return StateLine();
+    }
+    public static string ToggleMute() {
+        var v = GetVol();
+        bool m; Marshal.ThrowExceptionForHR(v.GetMute(out m));
+        Marshal.ThrowExceptionForHR(v.SetMute(!m, Guid.Empty));
+        return StateLine();
+    }
+}
 "@
 [WinInput]::SetProcessDPIAware()
 
@@ -248,6 +320,17 @@ while ($true) {
     }
     if ($cmd -eq 'hidecursor') { [WinInput]::HideCursor(); continue }
     if ($cmd -eq 'showcursor') { [WinInput]::ShowCursor(); continue }
+    if ($cmd -eq 'volget') { try { [Console]::Out.WriteLine([WinAudio]::StateLine()); [Console]::Out.Flush() } catch {}; continue }
+    if ($cmd -eq 'volset') { try { [Console]::Out.WriteLine([WinAudio]::SetPercent([int]$parts[1])); [Console]::Out.Flush() } catch {}; continue }
+    if ($cmd -eq 'volstep') { try { [Console]::Out.WriteLine([WinAudio]::StepPercent([int]$parts[1])); [Console]::Out.Flush() } catch {}; continue }
+    if ($cmd -eq 'volmute') {
+        try {
+            if ($parts[1] -eq 'toggle') { [Console]::Out.WriteLine([WinAudio]::ToggleMute()) }
+            else { [Console]::Out.WriteLine([WinAudio]::SetMute($parts[1] -eq '1')) }
+            [Console]::Out.Flush()
+        } catch {}
+        continue
+    }
     if ($cmd -eq 'rel') {
         $dx = [int]$parts[1]; $dy = [int]$parts[2]
         $rawMode = ($parts.Length -gt 3 -and $parts[3] -eq '1')
@@ -306,11 +389,28 @@ while ($true) {
 `;
         try {
             this.ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true });
+            this._stdoutBuf = '';
+            this.ps.stdout.on('data', (chunk) => {
+                this._stdoutBuf += chunk.toString();
+                let nl;
+                while ((nl = this._stdoutBuf.indexOf('\n')) >= 0) {
+                    const line = this._stdoutBuf.slice(0, nl).trim();
+                    this._stdoutBuf = this._stdoutBuf.slice(nl + 1);
+                    if (line.startsWith('VOL;')) {
+                        const seg = line.split(';');
+                        const pct = Math.max(0, Math.min(100, parseInt(seg[1], 10) || 0));
+                        const muted = seg[2] === '1';
+                        this.lastVolume = { volume: pct, muted };
+                        if (typeof this.onVolumeState === 'function') this.onVolumeState(this.lastVolume);
+                    }
+                }
+            });
             this.ps.stderr.on('data', (d) => console.error('[OSInput PowerShell Warning]:', d.toString()));
             this.ps.on('exit', () => {
                 console.log('[-] OSInput PowerShell process closed.');
                 this.ps = null;
             });
+            this.getVolume();
         } catch (e) {
             console.error('[OSInput Init Error]:', e);
         }
@@ -365,12 +465,32 @@ while ($true) {
         this._write('showcursor');
     }
 
+    getVolume() { this._write('volget'); return this.lastVolume; }
+    setVolume(pct) {
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+        this._write(`volset;${clamped}`);
+    }
+    stepVolume(delta) {
+        const step = Math.max(-50, Math.min(50, Math.round(Number(delta) || 0)));
+        this._write(`volstep;${step}`);
+    }
+    setMute(muted) { this._write(`volmute;${muted ? 1 : 0}`); }
+    toggleMute() { this._write('volmute;toggle'); }
+
     handleEvent(d) {
         if (!this.enabled || !d || !d.type) return;
         switch (d.type) {
             case 'cursor-visibility':
                 // Stream cursor hiding is handled by capture layer so the physical laptop cursor stays visible.
                 this.showCursor();
+                break;
+            case 'audio-control':
+                if (d.action === 'set-volume') this.setVolume(d.volume);
+                else if (d.action === 'step-up') this.stepVolume(d.step || 5);
+                else if (d.action === 'step-down') this.stepVolume(-(d.step || 5));
+                else if (d.action === 'toggle-mute') this.toggleMute();
+                else if (d.action === 'set-mute') this.setMute(Boolean(d.muted));
+                else if (d.action === 'get-volume') this.getVolume();
                 break;
             case 'mousemove':
             case 'touchmove':

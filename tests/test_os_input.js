@@ -44,6 +44,9 @@ ctrl.handleEvent({ type: 'key_combo', codes: ['ControlLeft', 'AltLeft', 'Delete'
 ctrl.handleEvent({ type: 'dblclick', xPercent: 0.5, yPercent: 0.5 });
 ctrl.handleEvent({ type: 'cursor-visibility', visible: false });
 ctrl.handleEvent({ type: 'cursor-visibility', visible: true });
+ctrl.handleEvent({ type: 'audio-control', action: 'set-volume', volume: 75 });
+ctrl.handleEvent({ type: 'audio-control', action: 'step-up', step: 10 });
+ctrl.handleEvent({ type: 'audio-control', action: 'toggle-mute' });
 
 // Disable remote control -> events must be blocked
 ctrl.setEnabled(false);
@@ -61,7 +64,10 @@ assert.strictEqual(writes[8], 'ku;162;0');
 assert.strictEqual(writes[9], 'dblclick;0.5;0.5;left');
 assert.strictEqual(writes[10], 'showcursor');
 assert.strictEqual(writes[11], 'showcursor');
-assert.strictEqual(writes.length, 12, 'Disabled controller must ignore incoming click');
+assert.strictEqual(writes[12], 'volset;75');
+assert.strictEqual(writes[13], 'volstep;10');
+assert.strictEqual(writes[14], 'volmute;toggle');
+assert.strictEqual(writes.length, 15, 'Disabled controller must ignore incoming click');
 
 // 5. Cursor-free capture binary & SDP clarity tuning
 const grabBin = resolveGrabBinary(path.join(__dirname, '../host-app'));

@@ -59,10 +59,10 @@ app.get('/api/version', (req, res) => {
     const host = req.get('host');
     res.json({
         android: {
-            versionCode: 5,
-            versionName: "1.1.1",
+            versionCode: 6,
+            versionName: "1.1.2",
             downloadUrl: process.env.ANDROID_APK_URL || `${proto}://${host}/download/app-release.apk`,
-            changelog: "v1.1.1: 1080p stream clarity fix, idle keepalive/auto-recovery, cursor-free Touch capture support, and 24x7 host compatibility."
+            changelog: "v1.1.2: Loud stereo media audio routing, remote Laptop Master Volume & Mute controls in drawer, and Phone playback boost."
         },
         desktop: {
             version: "1.1.0",

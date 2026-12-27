@@ -88,8 +88,10 @@ function sendControl(obj) {
     }
 }
 
-function sendHostInfo() {
+async function sendHostInfo() {
     if (!activeDisplay && displays.length) activeDisplay = displays[0];
+    let volState = { volume: 50, muted: false };
+    try { volState = await ipcRenderer.invoke('svc-get-volume'); } catch (_) {}
     sendControl({
         type: 'host-info',
         platform: 'windows-service',
@@ -97,6 +99,8 @@ function sendHostInfo() {
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
+        volume: volState ? volState.volume : 50,
+        muted: Boolean(volState && volState.muted),
         displays: displays.map((d) => ({
             index: d.index, label: d.label, width: d.width, height: d.height, isPrimary: d.isPrimary
         }))
@@ -234,6 +238,12 @@ async function handleControl(msg) {
     if (msg.type === 'request-host-info') return sendHostInfo();
     ipcRenderer.send('svc-inject', msg);
 }
+
+ipcRenderer.on('svc-volume', (_e, vol) => {
+    if (vol && typeof vol.volume === 'number') {
+        sendControl({ type: 'host-volume', volume: vol.volume, muted: Boolean(vol.muted) });
+    }
+});
 
 function setupFileChannel(ch) {
     ch.binaryType = 'arraybuffer';

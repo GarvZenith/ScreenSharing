@@ -710,7 +710,9 @@ function sendControlMessage(obj) {
     }
 }
 
-function sendHostInfo() {
+async function sendHostInfo() {
+    let volState = { volume: 50, muted: false };
+    try { volState = await ipcRenderer.invoke('get-system-volume'); } catch (_) {}
     sendControlMessage({
         type: 'host-info',
         platform: 'windows',
@@ -718,6 +720,8 @@ function sendHostInfo() {
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
+        volume: volState ? volState.volume : 50,
+        muted: Boolean(volState && volState.muted),
         displays: displays.map((d) => ({ index: d.index, label: d.label, width: d.width, height: d.height, isPrimary: d.isPrimary }))
     });
 }
@@ -971,6 +975,12 @@ async function handleIncomingControlMessage(msg) {
     if (msg.type === 'request-host-info') return sendHostInfo();
     ipcRenderer.send('inject', msg);
 }
+
+ipcRenderer.on('host-volume', (_e, vol) => {
+    if (vol && typeof vol.volume === 'number') {
+        sendControlMessage({ type: 'host-volume', volume: vol.volume, muted: Boolean(vol.muted) });
+    }
+});
 
 async function connectSocket() {
     if (hostSocket) {

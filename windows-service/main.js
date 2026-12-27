@@ -126,6 +126,7 @@ ipcMain.handle('svc-save-file', async (_e, { name, buffer }) => {
 });
 
 let svcDisplayBlockerId = null;
+ipcMain.handle('svc-get-volume', () => osInput.getVolume());
 ipcMain.on('svc-inject', (_e, eventData) => osInput.handleEvent(eventData));
 ipcMain.on('svc-viewer-active', (_e, active) => {
     if (active) {
@@ -197,6 +198,9 @@ if (!gotLock) {
     app.whenReady().then(() => {
         try { powerSaveBlocker.start('prevent-app-suspension'); } catch (_) {}
         osInput.showCursor();
+        osInput.onVolumeState = (vol) => {
+            if (workerWin && !workerWin.isDestroyed()) workerWin.webContents.send('svc-volume', vol);
+        };
         // Apply auto-start by default on first run
         const cfg = loadConfig();
         if (cfg.autoStart && app.isPackaged) {

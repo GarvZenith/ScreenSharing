@@ -95,23 +95,27 @@ function startNoCursorCapture({ baseDir, bounds, fps = 30, onError }) {
 }
 
 /**
- * Adds WebRTC bandwidth hints to video SDP so screen text stays crisp immediately
- * instead of starting at blurry 300 kbps / downscaled 480x270.
+ * Adds WebRTC bandwidth hints to video & Opus audio SDP so screen text stays crisp
+ * and desktop stereo audio plays loud and clear instead of low-bitrate mono voice.
  */
 function tuneSdpForScreenShare(sdp, minKbps = 1500, startKbps = 4000, maxKbps = 8000) {
     if (!sdp || typeof sdp !== 'string') return sdp;
     const lines = sdp.split(/\r\n/);
-    let inVideo = false;
+    let mediaKind = '';
     const out = [];
     for (let i = 0; i < lines.length; i++) {
         let line = lines[i];
         if (line.startsWith('m=')) {
-            inVideo = line.startsWith('m=video');
+            mediaKind = line.startsWith('m=video') ? 'video' : (line.startsWith('m=audio') ? 'audio' : '');
         }
-        if (inVideo && line.startsWith('a=fmtp:')) {
+        if (mediaKind === 'video' && line.startsWith('a=fmtp:')) {
             if (!line.includes('x-google-min-bitrate')) line += `;x-google-min-bitrate=${minKbps}`;
             if (!line.includes('x-google-start-bitrate')) line += `;x-google-start-bitrate=${startKbps}`;
             if (!line.includes('x-google-max-bitrate')) line += `;x-google-max-bitrate=${maxKbps}`;
+        } else if (mediaKind === 'audio' && line.startsWith('a=fmtp:')) {
+            if (!line.includes('stereo=')) line += ';stereo=1';
+            if (!line.includes('sprop-stereo=')) line += ';sprop-stereo=1';
+            if (!line.includes('maxaveragebitrate=')) line += ';maxaveragebitrate=128000';
         }
         out.push(line);
     }

@@ -394,6 +394,8 @@ function createTray() {
 let displayBlockerId = null;
 let appBlockerId = null;
 
+ipcMain.handle('get-system-volume', () => osInput.getVolume());
+
 ipcMain.on('inject', (_event, eventData) => {
     osInput.handleEvent(eventData);
 });
@@ -443,6 +445,9 @@ if (!gotLock) {
 
         const cfg = loadHostConfig();
         osInput.setEnabled(cfg.remoteControlEnabled);
+        osInput.onVolumeState = (vol) => {
+            if (win && !win.isDestroyed()) win.webContents.send('host-volume', vol);
+        };
         selectedAudioEnabled = cfg.audioEnabled;
 
         session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
