@@ -338,10 +338,11 @@ ipcMain.handle('adb-input', async (_e, { serial, type, x, y, keycode, text }) =>
     } catch (_) { return false; }
 });
 
-function createWindow() {
+function createWindow(startHidden = false) {
     win = new BrowserWindow({
         width: 1120,
         height: 760,
+        show: !startHidden,
         resizable: true,
         minWidth: 900,
         minHeight: 620,
@@ -422,16 +423,21 @@ ipcMain.handle('save-file', async (_event, { name, buffer }) => {
 ipcMain.on('show-window', () => { if (win) { win.show(); win.focus(); } });
 ipcMain.on('hide-window', () => { if (win && !isQuitting) win.hide(); });
 
+const startBackground = process.argv.includes('--background') || process.argv.includes('--hidden');
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, commandLine) => {
+        if (Array.isArray(commandLine) && (commandLine.includes('--background') || commandLine.includes('--hidden'))) {
+            return;
+        }
         if (win) { win.show(); win.focus(); }
     });
 
     app.whenReady().then(() => {
-        try { app.setLoginItemSettings({ openAtLogin: true }); } catch (e) {}
+        try { app.setLoginItemSettings({ openAtLogin: true, args: ['--background'] }); } catch (e) {}
         try { appBlockerId = powerSaveBlocker.start('prevent-app-suspension'); } catch (e) {}
         osInput.showCursor();
 
@@ -452,7 +458,7 @@ if (!gotLock) {
         });
 
         createTray();
-        createWindow();
+        createWindow(startBackground);
 
         try {
             autoUpdater.autoInstallOnAppQuit = true;

@@ -188,8 +188,10 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
-        if (workerWin) { workerWin.show(); workerWin.focus(); }
+    app.on('second-instance', (_event, commandLine) => {
+        if (Array.isArray(commandLine) && commandLine.includes('--configure')) {
+            if (workerWin) { workerWin.show(); workerWin.focus(); }
+        }
     });
 
     app.whenReady().then(() => {
