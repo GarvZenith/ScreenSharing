@@ -102,9 +102,10 @@ class AgentSignaling(private val serverUrl: String, private val listener: Listen
         }
     }
 
-    fun registerFleet(fleetKey: String, deviceId: String, deviceName: String, osVersion: String, resolution: String, sharing: Boolean, hasAcc: Boolean) {
-        val caps = JSONArray().put("host").put("agent")
+    fun registerFleet(fleetKey: String, deviceId: String, deviceName: String, osVersion: String, resolution: String, sharing: Boolean, hasAcc: Boolean, hasShizuku: Boolean = false) {
+        val caps = JSONArray().put("host").put("agent").put("clipboard").put("file-transfer")
         if (hasAcc) caps.put("accessibility")
+        if (hasShizuku) caps.put("shizuku")
         val displays = JSONArray().put(JSONObject().put("index", 0).put("label", "Phone Screen ($resolution)"))
         val payload = JSONObject()
             .put("fleetKey", fleetKey)

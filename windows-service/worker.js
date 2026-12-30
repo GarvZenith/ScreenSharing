@@ -190,6 +190,7 @@ async function applyVideoParams(quality = '1080p', options = {}) {
     if (!vs) return;
     let maxBitrate = currentQuality === 'low-latency' ? 2_500_000 : (currentQuality === '720p' ? 5_500_000 : 8_000_000);
     let minBitrate = currentQuality === 'low-latency' ? 600_000 : 1_200_000;
+    if (currentOptions && currentOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
     try {
         const p = vs.getParameters();
         p.degradationPreference = 'maintain-resolution';
@@ -215,6 +216,13 @@ async function switchDisplay(idx) {
     const oldStream = localStream;
     localStream = newStream;
     await applySvcVideoSource();
+    if (peerConnection) {
+        try {
+            const na = newStream.getAudioTracks()[0];
+            const as = peerConnection.getSenders().find((s) => s.track && s.track.kind === 'audio');
+            if (as && na) await as.replaceTrack(na);
+        } catch (_) {}
+    }
     if (oldStream) oldStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
     sendHostInfo();
 }
@@ -315,9 +323,9 @@ async function connectService() {
             deviceName: cfg.deviceName,
             platform: 'windows',
             role: 'service',
-            sharing: false,
+            sharing: true,
             roomId: deviceId,
-            capabilities: ['host', 'os-input', 'multi-display'],
+            capabilities: ['host', 'os-input', 'multi-display', 'audio', 'volume', 'clipboard', 'file-transfer'],
             osVersion: `Windows (${navigator.platform})`,
             displays: displays.map((d) => ({ index: d.index, label: d.label, width: d.width, height: d.height }))
         });

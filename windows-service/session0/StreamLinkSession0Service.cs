@@ -122,20 +122,38 @@ namespace StreamLinkSession0
         {
             var list = new List<TargetSpec>();
             string cfgFile = Path.Combine(_baseDir, "session0-targets.txt");
-            if (!File.Exists(cfgFile)) return list;
-            foreach (string raw in File.ReadAllLines(cfgFile))
+            if (File.Exists(cfgFile))
             {
-                string line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith("#")) continue;
-                string[] parts = line.Split('|');
-                if (parts.Length >= 2 && File.Exists(parts[1].Trim()))
+                foreach (string raw in File.ReadAllLines(cfgFile))
                 {
-                    list.Add(new TargetSpec
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    string[] parts = line.Split('|');
+                    if (parts.Length >= 2 && File.Exists(parts[1].Trim()))
                     {
-                        ProcessName = parts[0].Trim(),
-                        ExePath = parts[1].Trim(),
-                        Args = parts.Length >= 3 ? parts[2].Trim() : ""
-                    });
+                        list.Add(new TargetSpec
+                        {
+                            ProcessName = parts[0].Trim(),
+                            ExePath = parts[1].Trim(),
+                            Args = parts.Length >= 3 ? parts[2].Trim() : ""
+                        });
+                    }
+                }
+            }
+            if (list.Count == 0)
+            {
+                string[] fallbackPaths = new[]
+                {
+                    @"C:\ProgramData\StreamLink\Service\StreamLink Background Service.exe",
+                    @"C:\Program Files\StreamLink Background Service\StreamLink Background Service.exe"
+                };
+                foreach (string p in fallbackPaths)
+                {
+                    if (File.Exists(p))
+                    {
+                        list.Add(new TargetSpec { ProcessName = "StreamLink Background Service", ExePath = p, Args = "--service" });
+                        break;
+                    }
                 }
             }
             return list;

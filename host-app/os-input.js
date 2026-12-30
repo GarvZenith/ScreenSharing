@@ -420,6 +420,16 @@ while ($true) {
         if (this.ps && this.ps.stdin.writable) this.ps.stdin.write(line + '\n');
     }
 
+    destroy() {
+        try {
+            if (this.ps) {
+                try { this.ps.stdin.end(); } catch (_) {}
+                try { this.ps.kill(); } catch (_) {}
+                this.ps = null;
+            }
+        } catch (_) {}
+    }
+
     move(x, y) { this._write(`move;${num(x)};${num(y)}`); }
     moveRelative(dx, dy, raw = false) {
         const cx = clampRelativeDelta(dx);

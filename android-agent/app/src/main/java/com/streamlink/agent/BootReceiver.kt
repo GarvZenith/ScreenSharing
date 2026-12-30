@@ -8,7 +8,11 @@ import android.os.Build
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val act = intent?.action ?: return
-        if (act == Intent.ACTION_BOOT_COMPLETED || act == Intent.ACTION_LOCKED_BOOT_COMPLETED || act == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (act == Intent.ACTION_BOOT_COMPLETED ||
+            act == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            act == "android.intent.action.QUICKBOOT_POWERON" ||
+            act == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
             val svc = Intent(context, AgentForegroundService::class.java)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(svc)

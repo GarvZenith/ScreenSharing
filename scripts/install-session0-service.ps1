@@ -1,19 +1,23 @@
 param(
     [string]$HostExe = "$env:LOCALAPPDATA\Programs\streamlink-host\StreamLink Host.exe",
-    [string]$BgServiceExe = (Join-Path (Split-Path $PSScriptRoot -Parent) "windows-service\dist\win-unpacked\StreamLink Background Service.exe")
+    [string]$BgServiceExe = "$env:LOCALAPPDATA\Programs\streamlink-bg-service\StreamLink Background Service.exe",
+    [string]$FallbackBgUnpacked = (Join-Path (Split-Path $PSScriptRoot -Parent) "windows-service\dist\win-unpacked\StreamLink Background Service.exe")
 )
 
 $ErrorActionPreference = "Stop"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "Requesting Administrator privileges to register Session 0 Windows Service..."
-    Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -HostExe `"$HostExe`" -BgServiceExe `"$BgServiceExe`""
+    Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -HostExe `"$HostExe`" -BgServiceExe `"$BgServiceExe`" -FallbackBgUnpacked `"$FallbackBgUnpacked`""
     exit 0
 }
 
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $svcDir = "C:\ProgramData\StreamLink\Session0Service"
+$dataDir = "C:\ProgramData\StreamLink\Service"
 New-Item -ItemType Directory -Force -Path $svcDir | Out-Null
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+try { icacls $dataDir /grant "*S-1-5-32-545:(OI)(CI)F" /T /C | Out-Null } catch {}
 
 $srcExe = Join-Path $repoRoot "windows-service\session0\StreamLinkSession0Service.exe"
 if (-not (Test-Path $srcExe)) {
@@ -25,12 +29,13 @@ sc.exe stop StreamLinkService 2>$null | Out-Null
 Start-Sleep -Seconds 1
 Copy-Item -Force $srcExe $destExe
 
+$resolvedBg = if (Test-Path $BgServiceExe) { $BgServiceExe } elseif (Test-Path $FallbackBgUnpacked) { $FallbackBgUnpacked } else { $null }
 $targets = @()
 if (Test-Path $HostExe) {
     $targets += "StreamLink Host|$HostExe|--background"
 }
-if (Test-Path $BgServiceExe) {
-    $targets += "StreamLink Background Service|$BgServiceExe|"
+if ($resolvedBg) {
+    $targets += "StreamLink Background Service|$resolvedBg|--service"
 }
 $targets | Set-Content -Encoding UTF8 (Join-Path $svcDir "session0-targets.txt")
 

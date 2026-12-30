@@ -248,6 +248,8 @@ ipcMain.handle('adb-provision-agent', async (_e, { serial, fleetKey, serverUrl }
             { name: 'ACCESS_RESTRICTED_SETTINGS', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'ACCESS_RESTRICTED_SETTINGS', 'allow'] },
             { name: 'MAIN_PROJECT_MEDIA', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.android', 'PROJECT_MEDIA', 'allow'] },
             { name: 'MAIN_ACCESS_RESTRICTED_SETTINGS', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.android', 'ACCESS_RESTRICTED_SETTINGS', 'allow'] },
+            { name: 'RUN_IN_BACKGROUND', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'RUN_IN_BACKGROUND', 'allow'] },
+            { name: 'RUN_ANY_IN_BACKGROUND', args: ['-s', serial, 'shell', 'cmd', 'appops', 'set', 'com.streamlink.agent', 'RUN_ANY_IN_BACKGROUND', 'allow'] },
             { name: 'deviceidle whitelist', args: ['-s', serial, 'shell', 'dumpsys', 'deviceidle', 'whitelist', '+com.streamlink.agent'] }
         ];
         let appOpsRestricted = false;

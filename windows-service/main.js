@@ -19,12 +19,34 @@ function parseArg(prefix) {
 }
 
 const cliShowConfig = process.argv.includes('--configure');
+const cliNoTray = process.argv.includes('--no-tray') || process.argv.includes('--service');
 const cliFleetKey = parseArg('--fleet=');
 const cliServerUrl = parseArg('--server=');
 const cliName = parseArg('--name=');
 
+function getSharedDataDir() {
+    const progData = path.join(process.env.ProgramData || 'C:\\ProgramData', 'StreamLink', 'Service');
+    try {
+        fs.mkdirSync(progData, { recursive: true });
+        const probe = path.join(progData, '.write-probe');
+        fs.writeFileSync(probe, '1');
+        fs.unlinkSync(probe);
+        return progData;
+    } catch (_) {
+        return app.getPath('userData');
+    }
+}
+
 function getDataFile(name) {
-    return path.join(app.getPath('userData'), name);
+    const dir = getSharedDataDir();
+    const target = path.join(dir, name);
+    if (dir !== app.getPath('userData') && !fs.existsSync(target)) {
+        const legacy = path.join(app.getPath('userData'), name);
+        try {
+            if (fs.existsSync(legacy)) fs.copyFileSync(legacy, target);
+        } catch (_) {}
+    }
+    return target;
 }
 
 function getDeviceId() {
@@ -70,12 +92,22 @@ function saveConfig(partial) {
         fs.writeFileSync(getDataFile('service-config.json'), JSON.stringify(next, null, 2));
     } catch (_) {}
     if (typeof next.autoStart === 'boolean') {
-        try { app.setLoginItemSettings({ openAtLogin: next.autoStart, args: [] }); } catch (_) {}
+        const launchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+        try { app.setLoginItemSettings({ openAtLogin: next.autoStart, path: launchExe, args: ['--service'] }); } catch (_) {}
     }
     return next;
 }
 
 ipcMain.handle('svc-get-device-id', () => getDeviceId());
+ipcMain.handle('svc-get-lan-ip', () => {
+    const ifaces = os.networkInterfaces();
+    for (const k of Object.keys(ifaces)) {
+        for (const a of (ifaces[k] || [])) {
+            if (a.family === 'IPv4' && !a.internal) return a.address;
+        }
+    }
+    return null;
+});
 ipcMain.handle('svc-get-config', () => loadConfig());
 ipcMain.handle('svc-save-config', (_e, partial) => saveConfig(partial || {}));
 
@@ -96,6 +128,9 @@ ipcMain.handle('svc-get-displays', async () => {
             label: `Display ${idx + 1} (${physW}x${physH})${d.id === primaryId ? ' • Primary' : ''}`,
             width: physW,
             height: physH,
+            logicalWidth: d.size.width,
+            logicalHeight: d.size.height,
+            scaleFactor: scale,
             isPrimary: d.id === primaryId,
             bounds: { x: Math.round(d.bounds.x * scale), y: Math.round(d.bounds.y * scale), width: physW, height: physH }
         };
@@ -204,7 +239,8 @@ if (!gotLock) {
         // Apply auto-start by default on first run
         const cfg = loadConfig();
         if (cfg.autoStart && app.isPackaged) {
-            try { app.setLoginItemSettings({ openAtLogin: true }); } catch (_) {}
+            const launchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+            try { app.setLoginItemSettings({ openAtLogin: true, path: launchExe, args: ['--service'] }); } catch (_) {}
         }
 
         session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
@@ -219,7 +255,7 @@ if (!gotLock) {
         });
 
         createWorkerWindow();
-        createTray();
+        if (!cliNoTray || cliShowConfig) createTray();
     });
 }
 

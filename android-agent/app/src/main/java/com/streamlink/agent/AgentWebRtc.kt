@@ -66,6 +66,7 @@ class AgentWebRtcClient(
     private val signaling: AgentSignaling,
     private val localVideoTrack: VideoTrack?,
     private val onInputEvent: (JSONObject) -> Unit,
+    private val onFileChannel: ((DataChannel) -> Unit)? = null,
     private val onConnectionState: (String) -> Unit,
     private val onInputChannelOpen: (() -> Unit)? = null
 ) {
@@ -102,9 +103,15 @@ class AgentWebRtcClient(
         }
         val dc = pc?.createDataChannel("remote-input", DataChannel.Init().apply { ordered = true })
         if (dc != null) hookDataChannel(dc)
+        val fc = pc?.createDataChannel("file", DataChannel.Init().apply { ordered = true })
+        if (fc != null) onFileChannel?.invoke(fc)
     }
 
     private fun hookDataChannel(dc: DataChannel) {
+        if (dc.label() == "file") {
+            onFileChannel?.invoke(dc)
+            return
+        }
         if (dc.label() != "remote-input") return
         inputChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
@@ -131,15 +138,24 @@ class AgentWebRtcClient(
 
     private fun tuneOfferSdp(sdp: String): String {
         val lines = sdp.split("\r\n")
-        var inVideo = false
+        var section = ""
         val out = ArrayList<String>(lines.size)
         for (line in lines) {
             var next = line
-            if (next.startsWith("m=")) inVideo = next.startsWith("m=video")
-            if (inVideo && next.startsWith("a=fmtp:")) {
+            if (next.startsWith("m=")) {
+                section = when {
+                    next.startsWith("m=video") -> "video"
+                    next.startsWith("m=audio") -> "audio"
+                    else -> ""
+                }
+            }
+            if (section == "video" && next.startsWith("a=fmtp:")) {
                 if (!next.contains("x-google-min-bitrate")) next += ";x-google-min-bitrate=1200"
-                if (!next.contains("x-google-start-bitrate")) next += ";x-google-start-bitrate=3000"
-                if (!next.contains("x-google-max-bitrate")) next += ";x-google-max-bitrate=6000"
+                if (!next.contains("x-google-start-bitrate")) next += ";x-google-start-bitrate=3500"
+                if (!next.contains("x-google-max-bitrate")) next += ";x-google-max-bitrate=8000"
+            } else if (section == "audio" && next.startsWith("a=fmtp:")) {
+                if (!next.contains("stereo=")) next += ";stereo=1;sprop-stereo=1"
+                if (!next.contains("maxaveragebitrate=")) next += ";maxaveragebitrate=128000"
             }
             out.add(next)
         }
@@ -195,9 +211,9 @@ class AgentWebRtcClient(
 
     fun setTargetQuality(q: String) {
         when (q) {
-            "1080p" -> { maxBitrateBps = 5_500_000; maxFps = 30 }
-            "low-latency" -> { maxBitrateBps = 1_800_000; maxFps = 30 }
-            else -> { maxBitrateBps = AgentConfig.MAX_BITRATE_BPS; maxFps = AgentConfig.CAPTURE_FPS }
+            "1080p" -> { maxBitrateBps = 8_000_000; maxFps = 30 }
+            "low-latency" -> { maxBitrateBps = 2_000_000; maxFps = 30 }
+            else -> { maxBitrateBps = 5_000_000; maxFps = AgentConfig.CAPTURE_FPS }
         }
         applyBitrate()
     }
@@ -210,7 +226,7 @@ class AgentWebRtcClient(
             params.encodings.forEach { enc ->
                 enc.scaleResolutionDownBy = 1.0
                 enc.maxBitrateBps = maxBitrateBps
-                enc.minBitrateBps = 900_000
+                enc.minBitrateBps = 700_000
                 enc.maxFramerate = maxFps
             }
             sender.parameters = params

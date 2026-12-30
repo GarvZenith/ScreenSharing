@@ -1,14 +1,19 @@
 package com.streamlink.agent
 
 import android.app.*
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.OrientationEventListener
 import android.view.WindowManager
@@ -34,6 +39,8 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
 
     private var displayListener: DisplayManager.DisplayListener? = null
     private var orientationListener: OrientationEventListener? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var lastRotation = -1
     private var activeMaxW = AgentConfig.CAPTURE_MAX_W
     private var activeMaxH = AgentConfig.CAPTURE_MAX_H
@@ -51,6 +58,8 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         inputCtrl = AgentInputController(dm.widthPixels, dm.heightPixels)
         // Always start safely in dataSync mode until MediaProjection consent is granted
         promoteForeground(withMediaProjection = false, text = "Running in background — Waiting for Fleet")
+        acquireWakeLock()
+        registerNetworkWatcher()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -182,9 +191,41 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         updateCaptureSize()
     }
 
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StreamLinkAgent::BgService")
+                wakeLock?.setReferenceCounted(false)
+            }
+            if (wakeLock?.isHeld == false) wakeLock?.acquire()
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseWakeLock() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+    }
+
+    private fun registerNetworkWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (signaling == null) reconnectSignaling()
+                    }, 1200)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {}
+    }
+
     private fun sendAgentHostInfo() {
         val m = realMetrics()
         val accRunning = AgentAccessibilityService.isRunning()
+        val shizukuRunning = AgentShizukuInjector.isAvailable()
         webRtc?.sendInput(
             JSONObject()
                 .put("type", "host-info")
@@ -193,8 +234,33 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
                 .put("width", m.widthPixels)
                 .put("height", m.heightPixels)
                 .put("accessibilityOn", accRunning)
-                .put("controlAvailable", accRunning)
+                .put("shizukuOn", shizukuRunning)
+                .put("controlAvailable", accRunning || shizukuRunning)
         )
+    }
+
+    private fun handleAgentControlMessage(json: JSONObject) {
+        when (json.optString("type")) {
+            "request-host-info" -> sendAgentHostInfo()
+            "clipboard" -> {
+                val txt = json.optString("text")
+                if (txt.isNotEmpty()) {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("StreamLink", txt))
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            "stream-options" -> {
+                val maxFps = json.optInt("maxFps", 30)
+                val q = if (maxFps <= 20) "low-latency" else if (json.optString("quality").isNotBlank()) json.optString("quality") else "720p"
+                applyQualityPreset(q)
+                webRtc?.setTargetQuality(q)
+            }
+            else -> inputCtrl?.handle(json)
+        }
     }
 
     private fun updateCaptureSize() {
@@ -228,9 +294,10 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         val code = AgentConfig.getPermanentCode(this)
         val m = realMetrics()
         val hasAcc = AgentAccessibilityService.isRunning()
+        val hasShizuku = AgentShizukuInjector.isAvailable()
         val name = AgentConfig.getDeviceName(this)
         val fleet = AgentConfig.getFleetKey(this)
-        signaling?.registerFleet(fleet, code, name, "Android ${Build.VERSION.RELEASE}", "${m.widthPixels}x${m.heightPixels}", videoTrack != null, hasAcc)
+        signaling?.registerFleet(fleet, code, name, "Android ${Build.VERSION.RELEASE}", "${m.widthPixels}x${m.heightPixels}", videoTrack != null, hasAcc, hasShizuku)
         // Always register room so main apps can connect anytime; if capture isn't ready, onViewerConnected triggers projection consent
         signaling?.createRoom(name, code) { _, _ -> }
         promoteForeground(withMediaProjection = videoTrack != null, text = "Online • Fleet $fleet ($code)")
@@ -270,9 +337,11 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
                     iceServers = ice,
                     signaling = signaling!!,
                     localVideoTrack = track,
-                    onInputEvent = { json ->
-                        if (json.optString("type") == "request-host-info") sendAgentHostInfo()
-                        else inputCtrl?.handle(json)
+                    onInputEvent = { json -> handleAgentControlMessage(json) },
+                    onFileChannel = { dc ->
+                        AgentFileTransfer(applicationContext, dc) { msg ->
+                            promoteForeground(withMediaProjection = true, text = msg)
+                        }
                     },
                     onConnectionState = { st ->
                         promoteForeground(withMediaProjection = true, text = "Streaming ($st)")
@@ -292,9 +361,17 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         applyQualityPreset(quality)
         webRtc?.setTargetQuality(quality)
     }
-    override fun onRelayInput(senderId: String, eventData: JSONObject) { inputCtrl?.handle(eventData) }
+    override fun onRelayInput(senderId: String, eventData: JSONObject) { handleAgentControlMessage(eventData) }
 
     override fun onDestroy() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+            }
+        } catch (_: Exception) {}
+        networkCallback = null
+        releaseWakeLock()
         webRtc?.close(); webRtc = null
         signaling?.stopHosting()
         signaling?.disconnect()
