@@ -68,6 +68,7 @@ object AgentShizukuInjector {
     fun tap(x: Int, y: Int) = exec("input tap $x $y")
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Int) = exec("input swipe $x1 $y1 $x2 $y2 $ms")
     fun keyEvent(code: Int) = exec("input keyevent $code")
+    fun rawCommand(cmd: String) = exec(cmd)
     fun text(s: String) {
         val safe = s.replace("'", "'\\''")
         exec("input text '$safe'")

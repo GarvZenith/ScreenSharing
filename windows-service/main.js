@@ -2,8 +2,15 @@ const { app, BrowserWindow, ipcMain, desktopCapturer, session, Tray, Menu, nativ
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const osInput = require('./os-input');
+const clipSync = require('./clipboard-sync');
+const uacBridge = require('./uac-bridge');
+const { startSelfUpdater } = require('./self-updater');
 const defaults = require('./config');
+
+const execFileAsync = promisify(execFile);
 
 const TRAY_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAApklEQVR4nGNgGOmAEZ+kxd4f/6lhyQlnDpz2YJWglsXEOISJXpbjMpuJkAJaOwIjBOgN4A6gh++x2TV4QmDEOoCFGEVXQrXIMlxn9TWCaoZGCMAAMT5iYCAtxAY8BEYdMOoAknIBueUBPjA0QoDY/E8OGPAQGHAHkJQIYQBfYiQ1uuAhgK/pTG2AbBdZIUDNRImSBugRCuh2YCRCWjoCm9kD3jUbBQAmYjHvkrut8QAAAABJRU5ErkJggg==';
 
@@ -150,6 +157,23 @@ ipcMain.handle('svc-read-clipboard', () => {
 ipcMain.handle('svc-write-clipboard', (_e, t) => {
     try { clipboard.writeText(String(t || '')); return true; } catch (_) { return false; }
 });
+ipcMain.handle('svc-read-clipboard-snapshot', () => clipSync.readClipboardSnapshot(clipboard));
+ipcMain.handle('svc-write-clipboard-image', (_e, pngBase64) => {
+    try {
+        const buf = Buffer.from(String(pngBase64 || ''), 'base64');
+        const img = nativeImage.createFromBuffer(buf);
+        if (img.isEmpty()) return false;
+        clipboard.writeImage(img);
+        return true;
+    } catch (_) { return false; }
+});
+ipcMain.handle('svc-write-clipboard-files', (_e, filePaths) => clipSync.writeClipboardFiles(filePaths));
+ipcMain.handle('svc-uac-status', () => uacBridge.getUacStatus());
+ipcMain.handle('svc-uac-capture', () => uacBridge.captureUacFrameDataUrl());
+ipcMain.handle('svc-uac-action', (_e, payload) => {
+    const p = payload || {};
+    return uacBridge.sendUacDecision(p.action, p.xPercent, p.yPercent);
+});
 ipcMain.handle('svc-save-file', async (_e, { name, buffer }) => {
     try {
         const safeName = path.basename(name || 'received.bin');
@@ -162,7 +186,47 @@ ipcMain.handle('svc-save-file', async (_e, { name, buffer }) => {
 
 let svcDisplayBlockerId = null;
 ipcMain.handle('svc-get-volume', () => osInput.getVolume());
-ipcMain.on('svc-inject', (_e, eventData) => osInput.handleEvent(eventData));
+ipcMain.handle('svc-get-input-health', () => ({
+    enabled: Boolean(osInput.enabled),
+    psAlive: osInput.isAlive(),
+    psReady: Boolean(osInput.psReady)
+}));
+ipcMain.handle('svc-system-power', async (_e, payload) => {
+    if (!osInput.enabled) return { ok: false, error: 'Remote control is disabled.' };
+    const action = String((payload && payload.action) || '').trim().toLowerCase();
+    const delaySec = payload && payload.delaySec !== undefined ? payload.delaySec : 5;
+    const args = osInput.buildPowerArgs(action, delaySec);
+    if (!args) return { ok: false, error: 'Invalid power action.' };
+    if (process.platform !== 'win32') return { ok: false, error: 'Windows only.' };
+    try {
+        await execFileAsync('shutdown', args, { timeout: 8000, windowsHide: true });
+        return { ok: true, action, delaySec: Math.max(0, Math.min(300, Math.round(Number(delaySec) || 0))) };
+    } catch (err) {
+        return { ok: false, action, error: (err && err.message) ? err.message : String(err) };
+    }
+});
+
+let svcLastAckTs = 0;
+ipcMain.on('svc-inject', (_e, eventData) => {
+    if (!eventData || !osInput.enabled) return;
+    osInput.handleEvent(eventData);
+    const t = eventData.type;
+    if (workerWin && !workerWin.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove')) {
+        const now = Date.now();
+        if (t !== 'mousemove' && t !== 'touchmove' || now - svcLastAckTs > 200) {
+            svcLastAckTs = now;
+            try {
+                workerWin.webContents.send('svc-input-injected', {
+                    type: t,
+                    xPercent: eventData.xPercent,
+                    yPercent: eventData.yPercent,
+                    psAlive: osInput.isAlive(),
+                    ts: now
+                });
+            } catch (_) {}
+        }
+    }
+});
 ipcMain.on('svc-viewer-active', (_e, active) => {
     if (active) {
         if (svcDisplayBlockerId === null || !powerSaveBlocker.isStarted(svcDisplayBlockerId)) {
@@ -236,6 +300,9 @@ if (!gotLock) {
         osInput.onVolumeState = (vol) => {
             if (workerWin && !workerWin.isDestroyed()) workerWin.webContents.send('svc-volume', vol);
         };
+        osInput.onCursorPos = (pos) => {
+            if (workerWin && !workerWin.isDestroyed()) workerWin.webContents.send('svc-cursor-pos', pos);
+        };
         // Apply auto-start by default on first run
         const cfg = loadConfig();
         if (cfg.autoStart && app.isPackaged) {
@@ -256,6 +323,26 @@ if (!gotLock) {
 
         createWorkerWindow();
         if (!cliNoTray || cliShowConfig) createTray();
+
+        // Self-update for both portable StreamLink-Bg-Service.exe and NSIS setup installs
+        startSelfUpdater({
+            app,
+            getServerUrl: () => loadConfig().serverUrl,
+            onStatus: (msg) => {
+                console.log('[SvcUpdater]', msg);
+                if (tray) tray.setToolTip(`StreamLink Service — ${msg}`);
+                if (workerWin && !workerWin.isDestroyed()) {
+                    try { workerWin.webContents.send('svc-update-status', msg); } catch (_) {}
+                }
+            },
+            onBeforeQuit: () => {
+                isQuitting = true;
+                if (workerWin && !workerWin.isDestroyed()) {
+                    try { workerWin.webContents.send('svc-quitting'); } catch (_) {}
+                }
+                try { osInput.destroy(); } catch (_) {}
+            }
+        });
     });
 }
 

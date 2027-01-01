@@ -11,8 +11,10 @@
 const { ipcRenderer } = require('electron');
 const { io } = require('socket.io-client');
 const QRCode = require('qrcode');
+const fs = require('fs');
 const path = require('path');
 const { startNoCursorCapture, tuneSdpForScreenShare } = require('../nocursor-capture');
+const { getClipboardTempDir, sanitizeFileName } = require('../clipboard-sync');
 
 // Navigation & Topbar
 const navBtns = document.querySelectorAll('.nav-btn');
@@ -36,19 +38,48 @@ const fleetGrid = document.getElementById('fleetGrid');
 // Integrated Viewer
 const viewerDot = document.getElementById('viewerDot');
 const viewerStatusLabel = document.getElementById('viewerStatusLabel');
+const viewerInputBadge = document.getElementById('viewerInputBadge');
 const viewerStatsLabel = document.getElementById('viewerStatsLabel');
 const viewerVideo = document.getElementById('viewerVideo');
 const viewerCanvas = document.getElementById('viewerCanvas');
 const viewerStage = document.getElementById('viewerStage');
 const viewerEmptyHint = document.getElementById('viewerEmptyHint');
 const vToggleTouchBtn = document.getElementById('vToggleTouchBtn');
+const vSyncCursorBtn = document.getElementById('vSyncCursorBtn');
 const vMuteBtn = document.getElementById('vMuteBtn');
 const vShortcutSelect = document.getElementById('vShortcutSelect');
+const vRestartBtn = document.getElementById('vRestartBtn');
+const vShutdownBtn = document.getElementById('vShutdownBtn');
 const vFullscreenBtn = document.getElementById('vFullscreenBtn');
 const vDisconnectBtn = document.getElementById('vDisconnectBtn');
 const viewerFsOverlay = document.getElementById('viewerFsOverlay');
+const fsMenuHandle = document.getElementById('fsMenuHandle');
+const fsMenuArrow = document.getElementById('fsMenuArrow');
+const fsDropdownMenu = document.getElementById('fsDropdownMenu');
+const vFsUacYesBtn = document.getElementById('vFsUacYesBtn');
+const vFsUacNoBtn = document.getElementById('vFsUacNoBtn');
+const vFsAltTabBtn = document.getElementById('vFsAltTabBtn');
+const vFsWinBtn = document.getElementById('vFsWinBtn');
+const vFsTaskMgrBtn = document.getElementById('vFsTaskMgrBtn');
+const vFsCursorToggleBtn = document.getElementById('vFsCursorToggleBtn');
+const vFsRestartBtn = document.getElementById('vFsRestartBtn');
+const vFsShutdownBtn = document.getElementById('vFsShutdownBtn');
 const vExitFullscreenBtn = document.getElementById('vExitFullscreenBtn');
 const vFsDisconnectBtn = document.getElementById('vFsDisconnectBtn');
+const uacOverlay = document.getElementById('uacOverlay');
+const uacFrameImg = document.getElementById('uacFrameImg');
+const uacAllowBtn = document.getElementById('uacAllowBtn');
+const uacDenyBtn = document.getElementById('uacDenyBtn');
+const uacRefreshBtn = document.getElementById('uacRefreshBtn');
+const uacHideBtn = document.getElementById('uacHideBtn');
+const powerModal = document.getElementById('powerModal');
+const powerModalTitle = document.getElementById('powerModalTitle');
+const powerModalDesc = document.getElementById('powerModalDesc');
+const powerCancelBtn = document.getElementById('powerCancelBtn');
+const powerConfirmBtn = document.getElementById('powerConfirmBtn');
+const powerBanner = document.getElementById('powerBanner');
+const powerBannerText = document.getElementById('powerBannerText');
+const powerAbortBtn = document.getElementById('powerAbortBtn');
 
 // Host View
 const codeEl = document.getElementById('code');
@@ -110,7 +141,7 @@ let wantCursorHidden = false;
 let noCursorHandle = null;
 let currentOfferQuality = '1080p';
 let currentOfferOptions = {};
-let activeCaptureFps = 30;
+let activeCaptureFps = 60;
 let hostKeepaliveTimer = null;
 let hostRecoveryTimer = null;
 let roomKeepaliveTimer = null;
@@ -119,7 +150,20 @@ let lastBytesSent = 0;
 let lastStatsTs = 0;
 let lastClipboardText = '';
 let lastRemoteClipboardText = '';
+let lastClipSig = '';
+let lastRemoteClipSig = '';
 let clipboardTimer = null;
+let viewerFileCh = null;
+let viewerClipTimer = null;
+let hostUacTimer = null;
+let hostUacWasActive = false;
+let hostUacLastFrameTs = 0;
+let uacUserHidden = false;
+let incomingClipImg = null;
+let incomingClipBatch = null;
+let vIncomingFile = null;
+let vIncomingClipImg = null;
+let vIncomingClipBatch = null;
 
 // Integrated Viewer state
 let viewerSocket = null;
@@ -132,9 +176,35 @@ let vLastTs = 0;
 let viewerRoomId = null;
 let viewerHostId = null;
 let viewerTouchMode = false;
+let viewerCursorMode = 'remote-only'; // 'remote-only' (hide primary cursor in viewport) | 'dot' (show cyan guide dot)
+let viewerKeyboardArmed = false;
+let viewerKeyboardLocked = false;
+let viewerCanvasDirty = false;
+let viewerMoveTimer = null;
+let viewerTabActive = false;
 let viewerDragging = false;
+let viewerActivePointerId = null;
 let activeSessionToken = 0;
 let viewerControlBlocked = false;
+let viewerActiveLabel = '';
+let viewerPlatform = '';
+let viewerLastAckTs = 0;
+let viewerLastSentMoveTs = 0;
+let viewerLastMovePerfTs = 0;
+let viewerLastTransport = 'idle';
+let viewerPendingMove = null;
+let viewerMoveScheduled = false;
+let viewerMouseX = -100;
+let viewerMouseY = -100;
+let viewerMousePctX = -1;
+let viewerMousePctY = -1;
+let viewerMouseInside = false;
+let viewerRemoteCursor = null; // { xPercent, yPercent, ts }
+const viewerRipples = [];
+let pendingPowerAction = null;
+let powerBannerTimer = null;
+let electronIsFullScreen = false;
+let isPseudoFullScreen = false;
 
 // ADB state
 let selectedAdbSerial = null;
@@ -144,6 +214,7 @@ let adbNaturalH = 2400;
 function switchTab(tabId) {
     navBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
     tabPanes.forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
+    viewerTabActive = (tabId === 'viewer');
     const titles = {
         fleet: 'My Fleet Devices',
         viewer: 'Remote Screen Viewer',
@@ -153,6 +224,11 @@ function switchTab(tabId) {
     };
     pageTitleEl.textContent = titles[tabId] || 'StreamLink Pro';
     if (tabId === 'viewer') syncViewerCanvasSize();
+    else {
+        setLocalCursorHidden(false);
+        releaseRemoteModifiers();
+        syncKeyboardCaptureState();
+    }
 }
 
 navBtns.forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -311,13 +387,218 @@ function connectToFleetDevice(dev) {
 // =========================================================================
 // 2. INTEGRATED REMOTE VIEWER (WITHIN DESKTOP SOFTWARE)
 // =========================================================================
+const viewerCtx = viewerCanvas ? viewerCanvas.getContext('2d') : null;
+
+function setViewerInputBadge(text, state = '') {
+    if (!viewerInputBadge) return;
+    viewerInputBadge.textContent = text;
+    viewerInputBadge.className = 'btn-sm-chip' + (state ? ' ' + state : '');
+}
+
+function updateViewerTransportBadge() {
+    if (!viewerPc) {
+        setViewerInputBadge('Input: Idle', '');
+        return;
+    }
+    if (viewerControlBlocked) {
+        setViewerInputBadge('Input: Blocked', 'err');
+        return;
+    }
+    const chOpen = viewerInputCh && viewerInputCh.readyState === 'open';
+    const ackFresh = viewerLastAckTs > 0 && (Date.now() - viewerLastAckTs < 4000);
+    if (chOpen) {
+        setViewerInputBadge(ackFresh ? 'Input: DC • Live' : 'Input: DC', 'ok');
+    } else if (viewerSocket && viewerSocket.connected && viewerRoomId) {
+        setViewerInputBadge(ackFresh ? 'Input: Relay • Live' : 'Input: Relay', 'warn');
+    } else {
+        setViewerInputBadge('Input: Offline', 'err');
+    }
+}
+
 function syncViewerCanvasSize() {
-    if (!viewerCanvas || !viewerVideo) return;
+    if (!viewerCanvas || !viewerStage) return;
     const rect = viewerStage.getBoundingClientRect();
-    viewerCanvas.width = Math.max(1, Math.round(rect.width));
-    viewerCanvas.height = Math.max(1, Math.round(rect.height));
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    if (viewerCanvas.width !== w || viewerCanvas.height !== h) {
+        viewerCanvas.width = w;
+        viewerCanvas.height = h;
+    }
 }
 window.addEventListener('resize', syncViewerCanvasSize);
+if (typeof ResizeObserver === 'function' && viewerStage) {
+    new ResizeObserver(() => syncViewerCanvasSize()).observe(viewerStage);
+}
+if (viewerVideo) {
+    viewerVideo.addEventListener('loadedmetadata', () => { syncViewerCanvasSize(); setTimeout(syncViewerCanvasSize, 80); });
+    viewerVideo.addEventListener('resize', syncViewerCanvasSize);
+}
+
+function setLocalCursorHidden(hidden) {
+    if (!viewerCanvas) return;
+    const shouldHide = Boolean(hidden && viewerPc && viewerCursorMode === 'remote-only' && !isLocalUiModalOpen());
+    viewerCanvas.classList.toggle('hide-local-cursor', shouldHide);
+}
+
+function isLocalUiModalOpen() {
+    return Boolean((powerModal && powerModal.classList.contains('open')) || (uacOverlay && uacOverlay.classList.contains('open')));
+}
+
+function isEditableFocused() {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = (el.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function shouldCaptureKeyboard() {
+    return Boolean(
+        viewerPc &&
+        viewerTabActive &&
+        !isLocalUiModalOpen() &&
+        !isEditableFocused() &&
+        (isViewerFullscreen() || viewerMouseInside || document.activeElement === viewerCanvas)
+    );
+}
+
+function syncKeyboardCaptureState() {
+    const active = shouldCaptureKeyboard();
+    if (active !== viewerKeyboardArmed) {
+        viewerKeyboardArmed = active;
+        try { ipcRenderer.send('viewer-keyboard-active', active); } catch (_) {}
+    }
+}
+
+function releaseRemoteModifiers() {
+    if (viewerPc) {
+        sendViewerInput({ type: 'release-modifiers' });
+    }
+}
+
+async function lockViewerKeyboard() {
+    if (!isViewerFullscreen() || viewerKeyboardLocked || isLocalUiModalOpen() || isEditableFocused()) return;
+    try {
+        if (navigator.keyboard && navigator.keyboard.lock) {
+            // Do NOT lock Escape or F11 so exiting fullscreen is always instant!
+            await navigator.keyboard.lock([
+                'Tab', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight',
+                'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight',
+                'KeyD', 'KeyE', 'KeyR', 'KeyS', 'KeyX', 'KeyV', 'KeyL', 'KeyW', 'KeyQ',
+                'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F12'
+            ]);
+            viewerKeyboardLocked = true;
+        }
+    } catch (_) {
+        viewerKeyboardLocked = false;
+    }
+}
+
+function unlockViewerKeyboard() {
+    viewerKeyboardLocked = false;
+    try {
+        if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+    } catch (_) {}
+}
+
+function rearmViewerSessionOnFocus() {
+    if (!viewerPc || !viewerTabActive || isLocalUiModalOpen() || isEditableFocused()) return;
+    if (isViewerFullscreen()) {
+        try { viewerCanvas.focus({ preventScroll: true }); } catch (_) {}
+        lockViewerKeyboard();
+    } else if (viewerMouseInside) {
+        try { viewerCanvas.focus({ preventScroll: true }); } catch (_) {}
+    }
+    syncKeyboardCaptureState();
+}
+
+function forwardKeyboardEvent(kind, payload) {
+    if (!viewerPc) return;
+    if (kind === 'keydown') {
+        const hasModifierShortcut = Boolean(payload.ctrlKey || payload.altKey || payload.metaKey);
+        if (payload.key && payload.key.length === 1 && !hasModifierShortcut) {
+            sendViewerInput({ type: 'text', text: payload.key });
+        } else {
+            sendViewerInput({
+                type: 'keydown',
+                key: payload.key,
+                code: payload.code,
+                ctrlKey: Boolean(payload.ctrlKey),
+                altKey: Boolean(payload.altKey),
+                shiftKey: Boolean(payload.shiftKey),
+                metaKey: Boolean(payload.metaKey),
+                autoRelease: false
+            });
+        }
+    } else if (kind === 'keyup') {
+        sendViewerInput({
+            type: 'keyup',
+            key: payload.key,
+            code: payload.code
+        });
+    }
+}
+
+function renderViewerOverlay() {
+    if (viewerCtx && viewerCanvas && viewerCanvas.width > 0 && viewerCanvas.height > 0) {
+        const hasDot = Boolean(viewerPc && viewerCursorMode === 'dot' && (viewerMouseInside || (viewerRemoteCursor && (Date.now() - viewerRemoteCursor.ts < 5000))));
+        const needsDraw = viewerRipples.length > 0 || hasDot || viewerCanvasDirty;
+        if (needsDraw) {
+            viewerCtx.clearRect(0, 0, viewerCanvas.width, viewerCanvas.height);
+            viewerCanvasDirty = viewerRipples.length > 0 || hasDot;
+
+            // Draw subtle click / touch ripples (no persistent local cursor ring in remote-only mode)
+            for (let i = viewerRipples.length - 1; i >= 0; i--) {
+                const r = viewerRipples[i];
+                r.r += 2.8;
+                r.a -= 0.08;
+                if (r.a <= 0) { viewerRipples.splice(i, 1); continue; }
+                viewerCtx.beginPath();
+                viewerCtx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+                viewerCtx.strokeStyle = r.right ? `rgba(245, 158, 11, ${r.a * 0.7})` : `rgba(56, 189, 248, ${r.a * 0.65})`;
+                viewerCtx.lineWidth = 2;
+                viewerCtx.stroke();
+                viewerCanvasDirty = true;
+            }
+
+            // Only draw cyan guide dot / remote drift ring when user explicitly picks 'dot' mode
+            if (viewerPc && viewerCursorMode === 'dot') {
+                const vr = getVideoDisplayRect();
+                if (viewerRemoteCursor && (Date.now() - viewerRemoteCursor.ts < 5000)) {
+                    const idleMs = Date.now() - viewerLastSentMoveTs;
+                    const dist = viewerMousePctX >= 0
+                        ? Math.hypot(viewerRemoteCursor.xPercent - viewerMousePctX, viewerRemoteCursor.yPercent - viewerMousePctY)
+                        : 1;
+                    if (idleMs > 300 && dist > 0.025) {
+                        const rx = vr.left + viewerRemoteCursor.xPercent * vr.width;
+                        const ry = vr.top + viewerRemoteCursor.yPercent * vr.height;
+                        viewerCtx.beginPath();
+                        viewerCtx.arc(rx, ry, 7, 0, Math.PI * 2);
+                        viewerCtx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+                        viewerCtx.lineWidth = 2;
+                        viewerCtx.stroke();
+                    }
+                }
+
+                if (viewerMouseInside && viewerMouseX >= 0 && viewerMouseY >= 0) {
+                    viewerCtx.beginPath();
+                    viewerCtx.arc(viewerMouseX, viewerMouseY, viewerDragging ? 11 : 9, 0, Math.PI * 2);
+                    viewerCtx.fillStyle = viewerDragging ? 'rgba(56, 189, 248, 0.28)' : 'rgba(56, 189, 248, 0.14)';
+                    viewerCtx.fill();
+                    viewerCtx.strokeStyle = viewerControlBlocked ? '#ef4444' : '#38bdf8';
+                    viewerCtx.lineWidth = 1.6;
+                    viewerCtx.stroke();
+
+                    viewerCtx.beginPath();
+                    viewerCtx.arc(viewerMouseX, viewerMouseY, 2.2, 0, Math.PI * 2);
+                    viewerCtx.fillStyle = '#ffffff';
+                    viewerCtx.fill();
+                }
+            }
+        }
+    }
+    requestAnimationFrame(renderViewerOverlay);
+}
+requestAnimationFrame(renderViewerOverlay);
 
 function getVideoDisplayRect() {
     const cRect = viewerCanvas.getBoundingClientRect();
@@ -338,24 +619,334 @@ function getVideoDisplayRect() {
 function mapMousePercent(clientX, clientY) {
     const cRect = viewerCanvas.getBoundingClientRect();
     const vr = getVideoDisplayRect();
-    const x = (clientX - cRect.left - vr.left) / vr.width;
-    const y = (clientY - cRect.top - vr.top) / vr.height;
-    return { xPercent: Math.max(0, Math.min(1, x)), yPercent: Math.max(0, Math.min(1, y)) };
+    const localX = clientX - cRect.left;
+    const localY = clientY - cRect.top;
+    const rawX = (localX - vr.left) / vr.width;
+    const rawY = (localY - vr.top) / vr.height;
+    const insideVideo = rawX >= 0 && rawX <= 1 && rawY >= 0 && rawY <= 1;
+    const xPercent = Math.max(0, Math.min(1, rawX));
+    const yPercent = Math.max(0, Math.min(1, rawY));
+    return {
+        xPercent,
+        yPercent,
+        insideVideo,
+        canvasX: vr.left + xPercent * vr.width,
+        canvasY: vr.top + yPercent * vr.height
+    };
 }
 
 function sendViewerInput(obj) {
     if (viewerInputCh && viewerInputCh.readyState === 'open') {
-        try { viewerInputCh.send(JSON.stringify(obj)); return; } catch (_) {}
+        try {
+            viewerInputCh.send(JSON.stringify(obj));
+            viewerLastTransport = 'dc';
+            return 'dc';
+        } catch (_) {}
     }
-    if (viewerSocket && viewerSocket.connected && viewerHostId) {
-        viewerSocket.emit('input-event', { targetId: viewerHostId, eventData: obj });
+    if (viewerSocket && viewerSocket.connected && viewerRoomId) {
+        viewerSocket.emit('input-event', { targetId: viewerHostId, roomId: viewerRoomId, eventData: obj });
+        viewerLastTransport = 'relay';
+        return 'relay';
     }
+    viewerLastTransport = 'none';
+    return 'none';
+}
+
+function flushViewerMove() {
+    viewerMoveScheduled = false;
+    if (!viewerPendingMove || !viewerPc) return;
+    const mv = viewerPendingMove;
+    viewerPendingMove = null;
+    viewerLastSentMoveTs = Date.now();
+    sendViewerInput(mv);
+}
+
+// ---- Fullscreen Helpers (HTML Fullscreen + Electron BrowserWindow Sync) ----
+function isViewerFullscreen() {
+    return Boolean(document.fullscreenElement === viewerStage || electronIsFullScreen || isPseudoFullScreen);
+}
+
+function applyFullscreenUi(isFs) {
+    if (viewerFsOverlay) {
+        viewerFsOverlay.style.display = isFs ? 'block' : 'none';
+        if (!isFs) viewerFsOverlay.classList.remove('open');
+        else setTimeout(() => { clampFsMenuPosition(); positionFsDropdown(); }, 40);
+    }
+    if (vFullscreenBtn) vFullscreenBtn.textContent = isFs ? 'Exit Fullscreen' : 'Fullscreen';
+    syncViewerCanvasSize();
+    setTimeout(syncViewerCanvasSize, 80);
+    if (isFs) lockViewerKeyboard();
+    else unlockViewerKeyboard();
+    syncKeyboardCaptureState();
+}
+
+// ---- Draggable Floating Fullscreen Dropdown Menu (Boundary-Aware Arrow!) ----
+const FS_MENU_POS_KEY = 'sl_fs_menu_pos_v1';
+let fsMenuDragging = false;
+let fsMenuMoved = false;
+let fsDragStartX = 0;
+let fsDragStartY = 0;
+let fsDragOrigLeft = 0;
+let fsDragOrigTop = 0;
+
+function positionFsDropdown() {
+    if (!viewerFsOverlay || !fsMenuHandle || !fsDropdownMenu || !fsMenuArrow || !viewerStage) return;
+    const sw = viewerStage.clientWidth || window.innerWidth;
+    const sh = viewerStage.clientHeight || window.innerHeight;
+    const rect = viewerFsOverlay.getBoundingClientRect();
+    const sRect = viewerStage.getBoundingClientRect();
+    const x = rect.left - sRect.left;
+    const y = rect.top - sRect.top;
+    const w = fsMenuHandle.offsetWidth || 68;
+    const h = fsMenuHandle.offsetHeight || 30;
+    const menuW = 220;
+    const menuH = Math.max(250, fsDropdownMenu.offsetHeight || 250);
+
+    const nearLeft = x < 30;
+    const nearRight = (sw - (x + w)) < 30;
+    const nearBottom = (sh - (y + h)) < Math.min(menuH + 12, sh * 0.42);
+
+    fsDropdownMenu.style.top = '';
+    fsDropdownMenu.style.bottom = '';
+    fsDropdownMenu.style.left = '';
+    fsDropdownMenu.style.right = '';
+
+    if (nearLeft) {
+        fsMenuArrow.textContent = '▸';
+        fsDropdownMenu.style.left = `${w + 8}px`;
+        fsDropdownMenu.style.top = nearBottom ? 'auto' : '0px';
+        fsDropdownMenu.style.bottom = nearBottom ? '0px' : 'auto';
+    } else if (nearRight) {
+        fsMenuArrow.textContent = '◂';
+        fsDropdownMenu.style.right = `${w + 8}px`;
+        fsDropdownMenu.style.top = nearBottom ? 'auto' : '0px';
+        fsDropdownMenu.style.bottom = nearBottom ? '0px' : 'auto';
+    } else if (nearBottom) {
+        fsMenuArrow.textContent = '▴';
+        fsDropdownMenu.style.bottom = `${h + 8}px`;
+        if (x + menuW > sw - 12) fsDropdownMenu.style.right = '0px';
+        else fsDropdownMenu.style.left = '0px';
+    } else {
+        fsMenuArrow.textContent = '▾';
+        fsDropdownMenu.style.top = `${h + 8}px`;
+        if (x + menuW > sw - 12) fsDropdownMenu.style.right = '0px';
+        else fsDropdownMenu.style.left = '0px';
+    }
+}
+
+function clampFsMenuPosition() {
+    if (!viewerFsOverlay || !fsMenuHandle || !viewerStage) return;
+    const sw = viewerStage.clientWidth || window.innerWidth;
+    const sh = viewerStage.clientHeight || window.innerHeight;
+    const w = fsMenuHandle.offsetWidth || 68;
+    const h = fsMenuHandle.offsetHeight || 30;
+    const sRect = viewerStage.getBoundingClientRect();
+    const r = viewerFsOverlay.getBoundingClientRect();
+    let nx = r.left - sRect.left;
+    let ny = r.top - sRect.top;
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || (nx === 0 && ny === 0 && !viewerFsOverlay.style.left)) {
+        nx = Math.max(10, sw - w - 16);
+        ny = 14;
+    }
+    nx = Math.max(6, Math.min(Math.max(6, sw - w - 6), nx));
+    ny = Math.max(6, Math.min(Math.max(6, sh - h - 6), ny));
+    viewerFsOverlay.style.right = 'auto';
+    viewerFsOverlay.style.bottom = 'auto';
+    viewerFsOverlay.style.left = `${Math.round(nx)}px`;
+    viewerFsOverlay.style.top = `${Math.round(ny)}px`;
+    positionFsDropdown();
+}
+
+function initDraggableFsMenu() {
+    if (!viewerFsOverlay || !fsMenuHandle) return;
+    try {
+        const saved = JSON.parse(localStorage.getItem(FS_MENU_POS_KEY) || 'null');
+        if (saved && typeof saved.left === 'number' && typeof saved.top === 'number') {
+            viewerFsOverlay.style.right = 'auto';
+            viewerFsOverlay.style.bottom = 'auto';
+            viewerFsOverlay.style.left = `${saved.left}px`;
+            viewerFsOverlay.style.top = `${saved.top}px`;
+        }
+    } catch (_) {}
+
+    fsMenuHandle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        fsMenuDragging = true;
+        fsMenuMoved = false;
+        fsMenuHandle.classList.add('dragging');
+        const sRect = viewerStage.getBoundingClientRect();
+        const r = viewerFsOverlay.getBoundingClientRect();
+        fsDragStartX = e.clientX;
+        fsDragStartY = e.clientY;
+        fsDragOrigLeft = r.left - sRect.left;
+        fsDragOrigTop = r.top - sRect.top;
+        try { fsMenuHandle.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    fsMenuHandle.addEventListener('pointermove', (e) => {
+        if (!fsMenuDragging) return;
+        e.stopPropagation();
+        const dx = e.clientX - fsDragStartX;
+        const dy = e.clientY - fsDragStartY;
+        if (!fsMenuMoved && Math.hypot(dx, dy) < 5) return;
+        fsMenuMoved = true;
+        const sw = viewerStage.clientWidth || window.innerWidth;
+        const sh = viewerStage.clientHeight || window.innerHeight;
+        const w = fsMenuHandle.offsetWidth || 68;
+        const h = fsMenuHandle.offsetHeight || 30;
+        const nx = Math.max(6, Math.min(Math.max(6, sw - w - 6), fsDragOrigLeft + dx));
+        const ny = Math.max(6, Math.min(Math.max(6, sh - h - 6), fsDragOrigTop + dy));
+        viewerFsOverlay.style.right = 'auto';
+        viewerFsOverlay.style.bottom = 'auto';
+        viewerFsOverlay.style.left = `${Math.round(nx)}px`;
+        viewerFsOverlay.style.top = `${Math.round(ny)}px`;
+        positionFsDropdown();
+    });
+
+    const endDrag = (e) => {
+        if (!fsMenuDragging) return;
+        e.stopPropagation();
+        fsMenuDragging = false;
+        fsMenuHandle.classList.remove('dragging');
+        try { fsMenuHandle.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (fsMenuMoved) {
+            try {
+                localStorage.setItem(FS_MENU_POS_KEY, JSON.stringify({
+                    left: parseInt(viewerFsOverlay.style.left, 10) || 12,
+                    top: parseInt(viewerFsOverlay.style.top, 10) || 12
+                }));
+            } catch (_) {}
+        } else {
+            viewerFsOverlay.classList.toggle('open');
+            positionFsDropdown();
+        }
+    };
+    fsMenuHandle.addEventListener('pointerup', endDrag);
+    fsMenuHandle.addEventListener('pointercancel', endDrag);
+    window.addEventListener('resize', () => {
+        if (isViewerFullscreen()) clampFsMenuPosition();
+    });
+    viewerCanvas.addEventListener('pointerdown', () => {
+        if (viewerFsOverlay.classList.contains('open')) viewerFsOverlay.classList.remove('open');
+    });
+}
+initDraggableFsMenu();
+
+function sendUacAction(action, xPercent, yPercent) {
+    if (!viewerPc) return;
+    const msg = { type: 'uac-action', action };
+    if (typeof xPercent === 'number' && typeof yPercent === 'number') {
+        msg.xPercent = xPercent;
+        msg.yPercent = yPercent;
+    }
+    sendViewerInput(msg);
+}
+
+function hideUacOverlay(userDismissed = false) {
+    if (userDismissed) uacUserHidden = true;
+    if (uacOverlay) uacOverlay.classList.remove('open');
+    syncKeyboardCaptureState();
+}
+
+async function enterViewerFullscreen() {
+    if (!viewerStage) return;
+    try {
+        await viewerStage.requestFullscreen();
+    } catch (_) {
+        isPseudoFullScreen = true;
+        viewerStage.classList.add('pseudo-fs');
+        try { await ipcRenderer.invoke('set-fullscreen', true); } catch (__) {}
+    }
+    applyFullscreenUi(true);
+    setTimeout(() => { try { viewerCanvas.focus(); } catch (_) {} }, 60);
+}
+
+async function exitViewerFullscreen() {
+    closePowerModal();
+    isPseudoFullScreen = false;
+    if (viewerStage) viewerStage.classList.remove('pseudo-fs');
+    if (document.fullscreenElement) {
+        try { await document.exitFullscreen(); } catch (_) {}
+    }
+    try { await ipcRenderer.invoke('exit-fullscreen'); } catch (_) {}
+    electronIsFullScreen = false;
+    applyFullscreenUi(false);
+}
+
+async function toggleViewerFullscreen() {
+    if (isViewerFullscreen()) await exitViewerFullscreen();
+    else await enterViewerFullscreen();
+}
+
+// ---- Remote Power Controls (Shutdown / Restart / Abort) ----
+function closePowerModal() {
+    pendingPowerAction = null;
+    if (powerModal) powerModal.classList.remove('open');
+    syncKeyboardCaptureState();
+}
+
+function showPowerBanner(text, showAbort = true, durationMs = 7000) {
+    if (!powerBanner) return;
+    powerBannerText.textContent = text;
+    if (powerAbortBtn) powerAbortBtn.style.display = showAbort ? 'inline-flex' : 'none';
+    powerBanner.classList.add('open');
+    if (powerBannerTimer) clearTimeout(powerBannerTimer);
+    powerBannerTimer = setTimeout(() => {
+        powerBanner.classList.remove('open');
+    }, durationMs);
+}
+
+function openPowerModal(action) {
+    if (!viewerPc || !viewerRoomId) {
+        fileToast('Pehle kisi remote laptop se connect karo.');
+        return;
+    }
+    if (viewerPlatform === 'android') {
+        fileToast('Shutdown/Restart Windows laptops ke liye hai.');
+        return;
+    }
+    pendingPowerAction = action;
+    const targetName = viewerActiveLabel || viewerRoomId || 'remote laptop';
+    const isShutdown = action === 'shutdown';
+    powerModalTitle.textContent = isShutdown ? `Shutdown ${targetName}?` : `Restart ${targetName}?`;
+    powerModalDesc.textContent = isShutdown
+        ? `Ye command "${targetName}" ko 5 seconds me shut down kar degi. Cancel window ke andar aap abort kar sakte ho.`
+        : `Ye command "${targetName}" ko 5 seconds me restart kar degi. Cancel window ke andar aap abort kar sakte ho.`;
+    powerConfirmBtn.textContent = isShutdown ? 'Shutdown Now' : 'Restart Now';
+    powerConfirmBtn.className = `btn ${isShutdown ? 'btn-danger' : 'btn-warn'} btn-sm`;
+    powerModal.classList.add('open');
+    setLocalCursorHidden(false);
+    releaseRemoteModifiers();
+    syncKeyboardCaptureState();
+}
+
+function sendPowerAction(action) {
+    const transport = sendViewerInput({ type: 'power-control', action, delaySec: 5 });
+    if (transport === 'none') {
+        fileToast('Remote device connected nahi hai.');
+        return;
+    }
+    if (action === 'abort') {
+        showPowerBanner('Abort command bhej di gayi hai (shutdown /a).', false, 3500);
+        return;
+    }
+    const label = action === 'shutdown' ? 'Shutdown' : 'Restart';
+    showPowerBanner(`${label} command bheji gayi (${viewerActiveLabel || viewerRoomId}) — 5s timer...`, true, 6500);
 }
 
 function teardownViewer(statusText = 'Ready • Session Ended', state = 'ready') {
     activeSessionToken++;
+    closePowerModal();
+    setLocalCursorHidden(false);
+    unlockViewerKeyboard();
+    if (isViewerFullscreen()) exitViewerFullscreen();
     if (viewerStatsInterval) { clearInterval(viewerStatsInterval); viewerStatsInterval = null; }
+    if (viewerClipTimer) { clearInterval(viewerClipTimer); viewerClipTimer = null; }
+    if (viewerFileCh) { try { viewerFileCh.close(); } catch (_) {} viewerFileCh = null; }
     if (viewerInputCh) { try { viewerInputCh.close(); } catch (_) {} viewerInputCh = null; }
+    hideUacOverlay(false);
+    uacUserHidden = false;
     if (viewerPc) {
         try { viewerPc.ontrack = null; viewerPc.onicecandidate = null; viewerPc.onconnectionstatechange = null; viewerPc.close(); } catch (_) {}
         viewerPc = null;
@@ -373,15 +964,31 @@ function teardownViewer(statusText = 'Ready • Session Ended', state = 'ready')
     pendingViewerIce = [];
     viewerRoomId = null;
     viewerHostId = null;
+    viewerActiveLabel = '';
+    viewerPlatform = '';
+    viewerLastAckTs = 0;
+    viewerRemoteCursor = null;
+    viewerPendingMove = null;
+    viewerDragging = false;
+    viewerMouseInside = false;
+    viewerActivePointerId = null;
+    viewerControlBlocked = false;
     viewerStatsLabel.textContent = '-- FPS | -- ms';
+    setViewerInputBadge('Input: Idle', '');
     setViewerUiStatus(statusText, state);
+    syncKeyboardCaptureState();
 }
 
 function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
     teardownViewer(`Connecting to ${label || targetRoomCode}...`, '');
     const myToken = activeSessionToken;
     viewerRoomId = targetRoomCode;
+    viewerActiveLabel = label || targetRoomCode;
     viewerControlBlocked = false;
+    // Always reset to Mouse mode for new connections; Android host-info auto-switches to Touch
+    viewerTouchMode = false;
+    if (vToggleTouchBtn) vToggleTouchBtn.textContent = 'Mode: Mouse';
+    setViewerInputBadge('Input: Connecting', '');
 
     viewerSocket = io(hostConfig.serverUrl, {
         transports: ['polling', 'websocket'],
@@ -437,40 +1044,132 @@ function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
             const st = viewerPc.connectionState;
             if (st === 'connected') {
                 setViewerUiStatus(
-                    viewerControlBlocked ? `View Only • Enable Accessibility on Phone` : `Live • ${label || targetRoomCode}`,
+                    viewerControlBlocked ? `View Only • Remote control blocked` : `Live • ${label || targetRoomCode}`,
                     viewerControlBlocked ? '' : 'ok'
                 );
+                updateViewerTransportBadge();
                 sendViewerInput({ type: 'request-host-info' });
                 startViewerStatsLoop(myToken);
             } else if (st === 'failed') {
                 setViewerUiStatus('Connection failed — retrying...', 'err');
+                updateViewerTransportBadge();
             }
         };
 
         const handleViewerHostMessage = (msg) => {
             if (!msg || myToken !== activeSessionToken) return;
             if (msg.type === 'host-info') {
-                if (msg.platform === 'android' && !viewerTouchMode) {
+                viewerPlatform = String(msg.platform || '').toLowerCase();
+                if (msg.deviceName) viewerActiveLabel = msg.deviceName;
+                if (viewerPlatform === 'android') {
                     viewerTouchMode = true;
                     vToggleTouchBtn.textContent = 'Mode: Touch';
+                } else if (viewerPlatform.startsWith('windows')) {
+                    viewerTouchMode = false;
+                    vToggleTouchBtn.textContent = 'Mode: Mouse';
                 }
                 if (msg.controlAvailable === false) {
                     viewerControlBlocked = true;
-                    setViewerUiStatus('View Only • Enable Accessibility on Phone (or USB ADB Tool)', '');
-                } else if (msg.controlAvailable === true) {
+                    setViewerUiStatus(
+                        viewerPlatform === 'android'
+                            ? 'View Only • Enable Accessibility on Phone (or USB ADB Tool)'
+                            : 'View Only • Remote Control disabled on Host PC',
+                        ''
+                    );
+                } else {
                     viewerControlBlocked = false;
-                    setViewerUiStatus(`Live • ${label || targetRoomCode}`, 'ok');
+                    setViewerUiStatus(`Live • ${viewerActiveLabel || label || targetRoomCode}`, 'ok');
                 }
+                updateViewerTransportBadge();
+                return;
+            }
+            if (msg.type === 'input-ack') {
+                viewerLastAckTs = Date.now();
+                if (typeof msg.xPercent === 'number' && typeof msg.yPercent === 'number') {
+                    viewerRemoteCursor = { xPercent: msg.xPercent, yPercent: msg.yPercent, ts: Date.now() };
+                }
+                if (msg.psAlive === false) {
+                    setViewerInputBadge('Input: PS Restarting', 'warn');
+                } else {
+                    updateViewerTransportBadge();
+                }
+                return;
+            }
+            if (msg.type === 'cursor-pos' && typeof msg.xPercent === 'number' && typeof msg.yPercent === 'number') {
+                viewerRemoteCursor = { xPercent: msg.xPercent, yPercent: msg.yPercent, ts: Date.now() };
+                return;
+            }
+            if (msg.type === 'power-ack') {
+                if (msg.ok) {
+                    if (msg.action === 'abort') {
+                        showPowerBanner('Remote power action cancelled.', false, 3500);
+                    } else {
+                        const verb = msg.action === 'shutdown' ? 'Shutting down' : 'Restarting';
+                        showPowerBanner(`${verb} ${viewerActiveLabel || targetRoomCode} in ${msg.delaySec || 5}s...`, true, 6500);
+                    }
+                } else {
+                    showPowerBanner(`Power error: ${msg.error || 'Not supported on remote host'}`, false, 5000);
+                }
+                return;
+            }
+            if (msg.type === 'clipboard' && hostConfig.clipboardSyncEnabled && typeof msg.text === 'string') {
+                lastRemoteClipSig = msg.sig || ('T:' + msg.text.length);
+                lastClipSig = lastRemoteClipSig;
+                lastRemoteClipboardText = msg.text;
+                lastClipboardText = msg.text;
+                ipcRenderer.invoke('write-clipboard', msg.text);
+                fileToast('Clipboard synced (text) — Ctrl+V to paste');
+                return;
+            }
+            if (msg.type === 'uac-status') {
+                if (msg.active) {
+                    uacUserHidden = false;
+                    if (uacOverlay) uacOverlay.classList.add('open');
+                    setLocalCursorHidden(false);
+                    syncKeyboardCaptureState();
+                    if (!msg.bridgeAvailable) {
+                        fileToast('UAC prompt detected — install Session-0 Service on remote PC to view/click');
+                    }
+                } else {
+                    hideUacOverlay(false);
+                }
+                return;
+            }
+            if (msg.type === 'uac-frame' && msg.dataUrl) {
+                if (!uacUserHidden && uacOverlay) {
+                    uacOverlay.classList.add('open');
+                    setLocalCursorHidden(false);
+                    syncKeyboardCaptureState();
+                }
+                if (uacFrameImg) uacFrameImg.src = msg.dataUrl;
+                return;
+            }
+            if (msg.type === 'uac-ack') {
+                if (msg.ok) {
+                    fileToast(`UAC ${msg.action === 'no' || msg.action === 'deny' ? 'Denied' : 'Allowed'} on remote laptop`);
+                } else {
+                    fileToast(msg.message || 'UAC bridge not active on remote laptop');
+                }
+                return;
             }
         };
 
         viewerPc.ondatachannel = (ev) => {
             if (ev.channel.label === 'remote-input') {
                 viewerInputCh = ev.channel;
-                viewerInputCh.onopen = () => sendViewerInput({ type: 'request-host-info' });
+                viewerInputCh.onopen = () => {
+                    updateViewerTransportBadge();
+                    sendViewerInput({ type: 'request-host-info' });
+                    startViewerClipboardWatcher();
+                };
+                viewerInputCh.onclose = () => updateViewerTransportBadge();
+                viewerInputCh.onerror = () => updateViewerTransportBadge();
                 viewerInputCh.onmessage = (msgEv) => {
                     try { handleViewerHostMessage(JSON.parse(msgEv.data)); } catch (_) {}
                 };
+            } else if (ev.channel.label === 'file') {
+                viewerFileCh = ev.channel;
+                setupViewerFileChannel(viewerFileCh);
             }
         };
         viewerSocket.off('remote-input-event');
@@ -531,98 +1230,320 @@ function startViewerStatsLoop(token) {
                 }
             });
             viewerStatsLabel.textContent = `${w && h ? `${w}x${h} | ` : ''}${fps !== null ? fps : '--'} FPS | ${rtt !== null ? rtt : '--'} ms${mbps !== null ? ` | ${mbps} Mbps` : ''}`;
+            updateViewerTransportBadge();
         } catch (_) {}
     }, 1000);
 }
 
-// Mouse, Touch, Wheel & Keyboard events on Integrated Viewer Canvas
-let lastMoveTs = 0;
-viewerCanvas.addEventListener('mousedown', (e) => {
-    viewerCanvas.focus();
-    const { xPercent, yPercent } = mapMousePercent(e.clientX, e.clientY);
+// Fast ~125Hz direct cursor dispatch (zero rAF double-lag!) with trailing flush
+function queueMoveAt(xPercent, yPercent, asTouch = false) {
+    const mv = { type: asTouch ? 'touchmove' : 'mousemove', xPercent, yPercent };
+    const perfNow = performance.now();
+    if (perfNow - viewerLastMovePerfTs >= 8) {
+        viewerPendingMove = null;
+        if (viewerMoveTimer) { clearTimeout(viewerMoveTimer); viewerMoveTimer = null; }
+        viewerLastMovePerfTs = perfNow;
+        viewerLastSentMoveTs = Date.now();
+        sendViewerInput(mv);
+        return;
+    }
+    viewerPendingMove = mv;
+    if (!viewerMoveTimer) {
+        viewerMoveTimer = setTimeout(() => {
+            viewerMoveTimer = null;
+            if (viewerPendingMove && viewerPc) {
+                const next = viewerPendingMove;
+                viewerPendingMove = null;
+                viewerLastMovePerfTs = performance.now();
+                viewerLastSentMoveTs = Date.now();
+                sendViewerInput(next);
+            }
+        }, 8);
+    }
+}
+
+viewerCanvas.addEventListener('pointerdown', (e) => {
+    if (!viewerPc) return;
+    e.preventDefault();
+    try { viewerCanvas.focus({ preventScroll: true }); } catch (_) { viewerCanvas.focus(); }
+    const mapped = mapMousePercent(e.clientX, e.clientY);
+    viewerMouseX = mapped.canvasX;
+    viewerMouseY = mapped.canvasY;
+    viewerMousePctX = mapped.xPercent;
+    viewerMousePctY = mapped.yPercent;
+    viewerMouseInside = true;
+    setLocalCursorHidden(true);
+    if (isViewerFullscreen() && !viewerKeyboardLocked) lockViewerKeyboard();
+    syncKeyboardCaptureState();
     viewerDragging = true;
+    viewerActivePointerId = e.pointerId;
+    try { viewerCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+    const isTouch = viewerTouchMode || e.pointerType === 'touch';
     const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-    sendViewerInput({ type: viewerTouchMode ? 'touchstart' : 'mousedown', xPercent, yPercent, button: btn });
+    if (viewerCursorMode === 'dot' || isTouch) {
+        viewerRipples.push({ x: mapped.canvasX, y: mapped.canvasY, r: 4, a: 0.9, right: btn === 'right' });
+    }
+
+    // Cancel stale queued move and lock remote cursor onto exact click coordinate first
+    viewerPendingMove = null;
+    viewerLastSentMoveTs = Date.now();
+    if (!isTouch) sendViewerInput({ type: 'mousemove', xPercent: mapped.xPercent, yPercent: mapped.yPercent });
+    sendViewerInput({ type: isTouch ? 'touchstart' : 'mousedown', xPercent: mapped.xPercent, yPercent: mapped.yPercent, button: btn });
 });
-viewerCanvas.addEventListener('mousemove', (e) => {
-    const now = performance.now();
-    if (now - lastMoveTs < 16) return;
-    lastMoveTs = now;
-    if (viewerTouchMode && !viewerDragging) return;
-    const { xPercent, yPercent } = mapMousePercent(e.clientX, e.clientY);
-    sendViewerInput({ type: viewerDragging && viewerTouchMode ? 'touchmove' : 'mousemove', xPercent, yPercent });
+
+viewerCanvas.addEventListener('pointermove', (e) => {
+    const mapped = mapMousePercent(e.clientX, e.clientY);
+    viewerMouseX = mapped.canvasX;
+    viewerMouseY = mapped.canvasY;
+    viewerMousePctX = mapped.xPercent;
+    viewerMousePctY = mapped.yPercent;
+    const wasInside = viewerMouseInside;
+    viewerMouseInside = mapped.insideVideo || viewerDragging;
+    setLocalCursorHidden(viewerMouseInside);
+    if (!viewerPc) return;
+
+    // Auto-arm keyboard & re-lock after 3-finger swipe / focus return without exiting fullscreen!
+    if (!wasInside && viewerMouseInside && !isEditableFocused() && !isLocalUiModalOpen()) {
+        try { viewerCanvas.focus({ preventScroll: true }); } catch (_) {}
+    }
+    if (isViewerFullscreen() && !viewerKeyboardLocked && document.hasFocus()) {
+        lockViewerKeyboard();
+    }
+    syncKeyboardCaptureState();
+
+    const isTouch = viewerTouchMode || e.pointerType === 'touch';
+    if (isTouch && !viewerDragging) return;
+    // Don't snap remote cursor into black letterbox margins while just hovering
+    if (!viewerDragging && !mapped.insideVideo) return;
+    queueMoveAt(mapped.xPercent, mapped.yPercent, viewerDragging && isTouch);
 });
-viewerCanvas.addEventListener('mouseup', (e) => {
+
+function handlePointerFinish(e) {
+    if (!viewerDragging) return;
+    const isPrimaryDrag = viewerActivePointerId === null || e.pointerId === viewerActivePointerId;
+    if (!isPrimaryDrag) return;
     viewerDragging = false;
-    const { xPercent, yPercent } = mapMousePercent(e.clientX, e.clientY);
+    try { if (viewerActivePointerId !== null) viewerCanvas.releasePointerCapture(viewerActivePointerId); } catch (_) {}
+    viewerActivePointerId = null;
+    if (!viewerPc) return;
+
+    const mapped = mapMousePercent(e.clientX, e.clientY);
+    viewerPendingMove = null;
+    const isTouch = viewerTouchMode || e.pointerType === 'touch';
     const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-    sendViewerInput({ type: viewerTouchMode ? 'touchend' : 'mouseup', xPercent, yPercent, button: btn });
+    sendViewerInput({ type: isTouch ? 'touchend' : 'mouseup', xPercent: mapped.xPercent, yPercent: mapped.yPercent, button: btn });
+}
+
+viewerCanvas.addEventListener('pointerup', handlePointerFinish);
+viewerCanvas.addEventListener('pointercancel', handlePointerFinish);
+viewerCanvas.addEventListener('pointerleave', () => {
+    if (!viewerDragging) {
+        viewerMouseInside = false;
+        setLocalCursorHidden(false);
+        releaseRemoteModifiers();
+        syncKeyboardCaptureState();
+    }
+});
+// Restore normal pointer whenever hovering floating fullscreen buttons / banners / modals
+[viewerFsOverlay, powerModal, powerBanner].forEach((el) => {
+    if (!el) return;
+    el.addEventListener('pointerenter', () => {
+        setLocalCursorHidden(false);
+        viewerMouseInside = false;
+        syncKeyboardCaptureState();
+    });
 });
 viewerCanvas.addEventListener('dblclick', (e) => {
-    const { xPercent, yPercent } = mapMousePercent(e.clientX, e.clientY);
-    sendViewerInput({ type: 'dblclick', xPercent, yPercent });
+    if (!viewerPc) return;
+    const mapped = mapMousePercent(e.clientX, e.clientY);
+    viewerPendingMove = null;
+    sendViewerInput({ type: 'dblclick', xPercent: mapped.xPercent, yPercent: mapped.yPercent });
 });
 viewerCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
 viewerCanvas.addEventListener('wheel', (e) => {
+    if (!viewerPc) return;
     e.preventDefault();
+    flushViewerMove();
     sendViewerInput({ type: 'scroll', deltaY: e.deltaY, deltaX: e.deltaX });
 }, { passive: false });
 
-viewerCanvas.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && document.fullscreenElement === viewerStage) {
+// Global capture-phase keyboard forwarding & Escape/F11 fullscreen exit
+window.addEventListener('keydown', (e) => {
+    const plainExitKey = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.key === 'Escape' || e.key === 'F11');
+    if (isViewerFullscreen() && plainExitKey) {
         e.preventDefault();
-        document.exitFullscreen().catch(() => {});
+        e.stopPropagation();
+        if (isLocalUiModalOpen()) {
+            if (powerModal && powerModal.classList.contains('open')) closePowerModal();
+            else hideUacOverlay(true);
+        } else {
+            exitViewerFullscreen();
+        }
         return;
     }
-    if (!viewerPc) return;
-    e.preventDefault();
-    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        sendViewerInput({ type: 'text', text: e.key });
-    } else {
-        sendViewerInput({ type: 'keydown', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, autoRelease: false });
+    // Route Alt+Y / Alt+N directly to UAC bridge when Remote UAC overlay is visible
+    if (uacOverlay && uacOverlay.classList.contains('open') && e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.code === 'KeyY') { e.preventDefault(); e.stopPropagation(); sendUacAction('yes'); return; }
+        if (e.code === 'KeyN') { e.preventDefault(); e.stopPropagation(); sendUacAction('no'); return; }
     }
+    if (!shouldCaptureKeyboard()) return;
+    // Let local UI controls keep focus when typing in Settings/Quick Code
+    e.preventDefault();
+    e.stopPropagation();
+    forwardKeyboardEvent('keydown', {
+        key: e.key,
+        code: e.code,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey
+    });
+}, true);
+
+window.addEventListener('keyup', (e) => {
+    const plainExitKey = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.key === 'Escape' || e.key === 'F11');
+    if (isViewerFullscreen() && plainExitKey) return;
+    if (!viewerPc || !viewerTabActive || isLocalUiModalOpen() || isEditableFocused()) return;
+    if (shouldCaptureKeyboard()) {
+        e.preventDefault();
+        e.stopPropagation();
+    }
+    forwardKeyboardEvent('keyup', { key: e.key, code: e.code });
+}, true);
+
+ipcRenderer.on('remote-key-event', (_e, ev) => {
+    if (!shouldCaptureKeyboard() || !ev) return;
+    forwardKeyboardEvent(ev.type, ev);
 });
-viewerCanvas.addEventListener('keyup', (e) => {
-    if (!viewerPc) return;
-    sendViewerInput({ type: 'keyup', key: e.key, code: e.code });
+
+ipcRenderer.on('viewer-window-blur', () => {
+    viewerMouseInside = false;
+    setLocalCursorHidden(false);
+    unlockViewerKeyboard();
+    releaseRemoteModifiers();
+    syncKeyboardCaptureState();
+});
+
+ipcRenderer.on('viewer-window-focus', () => {
+    rearmViewerSessionOnFocus();
+});
+
+window.addEventListener('blur', () => {
+    viewerMouseInside = false;
+    setLocalCursorHidden(false);
+    unlockViewerKeyboard();
+    releaseRemoteModifiers();
+    syncKeyboardCaptureState();
+});
+
+window.addEventListener('focus', () => {
+    rearmViewerSessionOnFocus();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        unlockViewerKeyboard();
+        releaseRemoteModifiers();
+        syncKeyboardCaptureState();
+    } else {
+        rearmViewerSessionOnFocus();
+    }
 });
 
 vToggleTouchBtn.addEventListener('click', () => {
     viewerTouchMode = !viewerTouchMode;
     vToggleTouchBtn.textContent = viewerTouchMode ? 'Mode: Touch' : 'Mode: Mouse';
 });
+if (vSyncCursorBtn) {
+    vSyncCursorBtn.addEventListener('click', () => {
+        viewerCursorMode = viewerCursorMode === 'remote-only' ? 'dot' : 'remote-only';
+        const label = viewerCursorMode === 'remote-only' ? 'Cursor: Remote' : 'Cursor: Dot';
+        vSyncCursorBtn.textContent = label;
+        if (vFsCursorToggleBtn) vFsCursorToggleBtn.textContent = viewerCursorMode === 'remote-only' ? 'Cursor: Remote Only' : 'Cursor: Guide Dot';
+        setLocalCursorHidden(viewerMouseInside);
+    });
+}
+if (vFsCursorToggleBtn) {
+    vFsCursorToggleBtn.addEventListener('click', () => {
+        if (vSyncCursorBtn) vSyncCursorBtn.click();
+        viewerFsOverlay.classList.remove('open');
+    });
+}
+if (vFsUacYesBtn) vFsUacYesBtn.addEventListener('click', () => { sendUacAction('yes'); viewerFsOverlay.classList.remove('open'); });
+if (vFsUacNoBtn) vFsUacNoBtn.addEventListener('click', () => { sendUacAction('no'); viewerFsOverlay.classList.remove('open'); });
+if (vFsAltTabBtn) vFsAltTabBtn.addEventListener('click', () => { sendViewerInput({ type: 'key_combo', codes: ['AltLeft', 'Tab'] }); viewerFsOverlay.classList.remove('open'); });
+if (vFsWinBtn) vFsWinBtn.addEventListener('click', () => { sendViewerInput({ type: 'key_combo', codes: ['MetaLeft'] }); viewerFsOverlay.classList.remove('open'); });
+if (vFsTaskMgrBtn) vFsTaskMgrBtn.addEventListener('click', () => { sendViewerInput({ type: 'key_combo', codes: ['ControlLeft', 'ShiftLeft', 'Escape'] }); viewerFsOverlay.classList.remove('open'); });
+if (uacAllowBtn) uacAllowBtn.addEventListener('click', () => sendUacAction('yes'));
+if (uacDenyBtn) uacDenyBtn.addEventListener('click', () => sendUacAction('no'));
+if (uacRefreshBtn) uacRefreshBtn.addEventListener('click', () => sendViewerInput({ type: 'uac-refresh' }));
+if (uacHideBtn) uacHideBtn.addEventListener('click', () => hideUacOverlay(true));
+if (uacFrameImg) {
+    uacFrameImg.addEventListener('click', (e) => {
+        const r = uacFrameImg.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const xPercent = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+        const yPercent = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+        sendUacAction('click', xPercent, yPercent);
+    });
+}
 vMuteBtn.addEventListener('click', () => {
     viewerVideo.muted = !viewerVideo.muted;
     vMuteBtn.textContent = viewerVideo.muted ? 'Audio: Muted' : 'Audio: On';
 });
-vFullscreenBtn.addEventListener('click', () => {
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else viewerStage.requestFullscreen().catch(() => {});
-});
+vFullscreenBtn.addEventListener('click', () => { toggleViewerFullscreen(); });
 if (vExitFullscreenBtn) {
-    vExitFullscreenBtn.addEventListener('click', () => {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    });
+    vExitFullscreenBtn.addEventListener('click', () => { exitViewerFullscreen(); });
 }
 if (vFsDisconnectBtn) {
-    vFsDisconnectBtn.addEventListener('click', () => {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    vFsDisconnectBtn.addEventListener('click', async () => {
+        await exitViewerFullscreen();
         teardownViewer('Ready • Session Ended', 'ready');
     });
 }
+if (vRestartBtn) vRestartBtn.addEventListener('click', () => openPowerModal('restart'));
+if (vShutdownBtn) vShutdownBtn.addEventListener('click', () => openPowerModal('shutdown'));
+if (vFsRestartBtn) vFsRestartBtn.addEventListener('click', () => openPowerModal('restart'));
+if (vFsShutdownBtn) vFsShutdownBtn.addEventListener('click', () => openPowerModal('shutdown'));
+if (powerCancelBtn) powerCancelBtn.addEventListener('click', closePowerModal);
+if (powerConfirmBtn) {
+    powerConfirmBtn.addEventListener('click', () => {
+        const act = pendingPowerAction;
+        closePowerModal();
+        if (act) sendPowerAction(act);
+    });
+}
+if (powerAbortBtn) powerAbortBtn.addEventListener('click', () => sendPowerAction('abort'));
+
 document.addEventListener('fullscreenchange', () => {
-    const isFs = document.fullscreenElement === viewerStage;
-    if (viewerFsOverlay) viewerFsOverlay.style.display = isFs ? 'flex' : 'none';
-    vFullscreenBtn.textContent = isFs ? 'Exit Fullscreen' : 'Fullscreen';
-    syncViewerCanvasSize();
+    const isFs = isViewerFullscreen();
+    applyFullscreenUi(isFs);
+});
+ipcRenderer.on('force-exit-fullscreen', () => {
+    exitViewerFullscreen();
+});
+ipcRenderer.on('fullscreen-state', (_e, isFs) => {
+    electronIsFullScreen = Boolean(isFs);
+    if (!electronIsFullScreen && !document.fullscreenElement && !isPseudoFullScreen) {
+        applyFullscreenUi(false);
+    } else if (electronIsFullScreen) {
+        applyFullscreenUi(true);
+    }
 });
 vDisconnectBtn.addEventListener('click', () => teardownViewer('Ready • Session Ended', 'ready'));
 vShortcutSelect.addEventListener('change', () => {
     const v = vShortcutSelect.value;
     vShortcutSelect.value = '';
     if (v === 'win') sendViewerInput({ type: 'key_combo', codes: ['MetaLeft'] });
+    else if (v === 'wind') sendViewerInput({ type: 'key_combo', codes: ['MetaLeft', 'KeyD'] });
+    else if (v === 'wine') sendViewerInput({ type: 'key_combo', codes: ['MetaLeft', 'KeyE'] });
+    else if (v === 'winr') sendViewerInput({ type: 'key_combo', codes: ['MetaLeft', 'KeyR'] });
     else if (v === 'alttab') sendViewerInput({ type: 'key_combo', codes: ['AltLeft', 'Tab'] });
+    else if (v === 'altf4') sendViewerInput({ type: 'key_combo', codes: ['AltLeft', 'F4'] });
     else if (v === 'taskmgr') sendViewerInput({ type: 'key_combo', codes: ['ControlLeft', 'ShiftLeft', 'Escape'] });
+    else if (v === 'esc') sendViewerInput({ type: 'key_combo', codes: ['Escape'] });
+    else if (v === 'ctrlaltdel') sendViewerInput({ type: 'key_combo', codes: ['ControlLeft', 'AltLeft', 'Delete'] });
     else if (v === 'android_back') sendViewerInput({ type: 'nav', action: 'back' });
     else if (v === 'android_home') sendViewerInput({ type: 'nav', action: 'home' });
     else if (v === 'android_recents') sendViewerInput({ type: 'nav', action: 'recents' });
@@ -651,12 +1572,12 @@ async function refreshDisplays() {
     }
 }
 
-async function captureScreen(maxW = 1920, maxH = 1080, fps = 30) {
+async function captureScreen(maxW = 1920, maxH = 1080, fps = 60) {
     const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: fps, max: Math.max(fps, 30) }, cursor: 'always', width: { max: maxW }, height: { max: maxH } },
+        video: { frameRate: { ideal: fps, max: 60 }, cursor: 'always', width: { max: maxW }, height: { max: maxH } },
         audio: hostConfig.audioEnabled
     });
-    stream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
     return stream;
 }
 
@@ -706,17 +1627,25 @@ async function applyHostVideoSource() {
 
 function sendControlMessage(obj) {
     if (inputChannel && inputChannel.readyState === 'open') {
-        try { inputChannel.send(JSON.stringify(obj)); } catch (_) {}
+        try { inputChannel.send(JSON.stringify(obj)); return; } catch (_) {}
+    }
+    if (hostSocket && hostSocket.connected && activeViewerId) {
+        try { hostSocket.emit('input-event', { targetId: activeViewerId, eventData: obj }); } catch (_) {}
     }
 }
 
 async function sendHostInfo() {
     let volState = { volume: 50, muted: false };
+    let health = { enabled: hostConfig.remoteControlEnabled !== false, psAlive: true };
     try { volState = await ipcRenderer.invoke('get-system-volume'); } catch (_) {}
+    try { health = await ipcRenderer.invoke('get-input-health'); } catch (_) {}
     sendControlMessage({
         type: 'host-info',
         platform: 'windows',
         deviceName: hostConfig.deviceName,
+        controlAvailable: Boolean(health && health.enabled !== false),
+        psAlive: Boolean(health && health.psAlive),
+        capabilities: ['os-input', 'power-control', 'cursor-sync', 'multi-display', 'audio', 'volume', 'clipboard'],
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
@@ -759,12 +1688,12 @@ async function applyVideoParameters(quality = '1080p', options = {}) {
     if (currentOfferOptions && currentOfferOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
     try {
         const p = vs.getParameters();
-        p.degradationPreference = 'maintain-resolution';
+        p.degradationPreference = 'balanced';
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
         p.encodings[0].scaleResolutionDownBy = 1.0;
-        p.encodings[0].minBitrate = minBitrate;
+        p.encodings[0].minBitrate = Math.min(minBitrate, 600_000);
         p.encodings[0].maxBitrate = maxBitrate;
-        p.encodings[0].maxFramerate = activeCaptureFps;
+        p.encodings[0].maxFramerate = Math.max(activeCaptureFps, 45);
         await vs.setParameters(p);
     } catch (_) {}
 }
@@ -927,6 +1856,123 @@ function startHostStatsMonitor() {
     }, 1000);
 }
 
+const CLIP_CHUNK_SIZE = 48 * 1024;
+
+async function waitDcDrain(ch) {
+    while (ch && ch.readyState === 'open' && ch.bufferedAmount > 4 * 1024 * 1024) {
+        await new Promise((r) => setTimeout(r, 15));
+    }
+}
+
+async function sendClipboardImageOverDc(ch, pngBase64, sig) {
+    if (!ch || ch.readyState !== 'open') return;
+    const buf = Buffer.from(pngBase64, 'base64');
+    ch.send(JSON.stringify({ t: 'clip-img-meta', size: buf.length, sig }));
+    for (let off = 0; off < buf.length; off += CLIP_CHUNK_SIZE) {
+        if (ch.readyState !== 'open') return;
+        await waitDcDrain(ch);
+        const slice = buf.subarray(off, Math.min(buf.length, off + CLIP_CHUNK_SIZE));
+        ch.send(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
+    }
+    ch.send(JSON.stringify({ t: 'clip-img-end', sig }));
+}
+
+async function sendClipboardFilesOverDc(ch, files, totalSize, sig, prefix = 'host') {
+    if (!ch || ch.readyState !== 'open') return;
+    const batchId = `${prefix}_${Date.now()}`;
+    ch.send(JSON.stringify({ t: 'clip-file-batch', batchId, count: files.length, totalSize, sig }));
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        ch.send(JSON.stringify({ t: 'clip-file-meta', batchId, index: i, name: f.name, size: f.size }));
+        const fd = fs.openSync(f.path, 'r');
+        try {
+            const buf = Buffer.allocUnsafe(CLIP_CHUNK_SIZE);
+            let bytesRead = 0;
+            while ((bytesRead = fs.readSync(fd, buf, 0, CLIP_CHUNK_SIZE, null)) > 0) {
+                if (ch.readyState !== 'open') return;
+                await waitDcDrain(ch);
+                ch.send(buf.buffer.slice(buf.byteOffset, buf.byteOffset + bytesRead));
+            }
+        } finally {
+            fs.closeSync(fd);
+        }
+        ch.send(JSON.stringify({ t: 'clip-file-end', batchId, index: i, name: f.name }));
+    }
+    ch.send(JSON.stringify({ t: 'clip-file-batch-end', batchId, sig }));
+}
+
+function setupViewerFileChannel(ch) {
+    ch.binaryType = 'arraybuffer';
+    ch.onmessage = async (e) => {
+        if (typeof e.data === 'string') {
+            try {
+                const m = JSON.parse(e.data);
+                if (m.t === 'clip-img-meta') {
+                    vIncomingClipImg = { chunks: [], sig: m.sig || '' };
+                } else if (m.t === 'clip-img-end' && vIncomingClipImg) {
+                    const im = vIncomingClipImg; vIncomingClipImg = null;
+                    const buf = Buffer.concat(im.chunks.map((c) => Buffer.from(c)));
+                    lastRemoteClipSig = im.sig || '';
+                    lastClipSig = im.sig || '';
+                    const ok = await ipcRenderer.invoke('write-clipboard-image', buf.toString('base64'));
+                    if (ok) fileToast('Clipboard image synced from remote — Ctrl+V to paste!');
+                } else if (m.t === 'clip-file-batch') {
+                    vIncomingClipBatch = { batchId: m.batchId, dir: getClipboardTempDir(m.batchId), saved: [], cur: null, sig: m.sig || '' };
+                    fileToast(`Syncing ${m.count || 1} copied file(s) from remote...`);
+                } else if (m.t === 'clip-file-meta' && vIncomingClipBatch && vIncomingClipBatch.batchId === m.batchId) {
+                    const target = path.join(vIncomingClipBatch.dir, sanitizeFileName(m.name));
+                    vIncomingClipBatch.cur = { target, stream: fs.createWriteStream(target) };
+                } else if (m.t === 'clip-file-end' && vIncomingClipBatch && vIncomingClipBatch.cur) {
+                    const cur = vIncomingClipBatch.cur; vIncomingClipBatch.cur = null;
+                    await new Promise((res) => cur.stream.end(res));
+                    vIncomingClipBatch.saved.push(cur.target);
+                } else if (m.t === 'clip-file-batch-end' && vIncomingClipBatch) {
+                    const b = vIncomingClipBatch; vIncomingClipBatch = null;
+                    if (b.saved.length > 0) {
+                        lastRemoteClipSig = b.sig || '';
+                        lastClipSig = b.sig || '';
+                        const ok = await ipcRenderer.invoke('write-clipboard-files', b.saved);
+                        if (ok) fileToast(`Copied ${b.saved.length} file(s): ${path.basename(b.saved[0])} — Ctrl+V to paste!`);
+                    }
+                }
+            } catch (_) {}
+        } else {
+            if (vIncomingClipBatch && vIncomingClipBatch.cur) {
+                vIncomingClipBatch.cur.stream.write(Buffer.from(e.data));
+            } else if (vIncomingClipImg) {
+                vIncomingClipImg.chunks.push(e.data);
+            } else if (vIncomingFile) {
+                vIncomingFile.chunks.push(e.data);
+            }
+        }
+    };
+}
+
+let vClipBusy = false;
+function startViewerClipboardWatcher() {
+    if (viewerClipTimer) clearInterval(viewerClipTimer);
+    viewerClipTimer = setInterval(async () => {
+        if (vClipBusy || !hostConfig.clipboardSyncEnabled || !viewerPc || !viewerInputCh || viewerInputCh.readyState !== 'open') return;
+        vClipBusy = true;
+        try {
+            const snap = await ipcRenderer.invoke('read-clipboard-snapshot');
+            if (!snap || snap.kind === 'empty' || !snap.sig || snap.sig === lastClipSig || snap.sig === lastRemoteClipSig) return;
+            lastClipSig = snap.sig;
+            if (snap.kind === 'text') {
+                lastClipboardText = snap.text;
+                sendViewerInput({ type: 'clipboard', text: snap.text, sig: snap.sig });
+            } else if (snap.kind === 'image' && viewerFileCh && viewerFileCh.readyState === 'open') {
+                await sendClipboardImageOverDc(viewerFileCh, snap.pngBase64, snap.sig);
+            } else if (snap.kind === 'files' && !snap.oversized && viewerFileCh && viewerFileCh.readyState === 'open') {
+                await sendClipboardFilesOverDc(viewerFileCh, snap.files, snap.totalSize, snap.sig, 'viewer');
+            }
+        } catch (_) {
+        } finally {
+            vClipBusy = false;
+        }
+    }, 1200);
+}
+
 function setupFileChannel(ch) {
     ch.binaryType = 'arraybuffer';
     ch.onmessage = async (e) => {
@@ -939,22 +1985,91 @@ function setupFileChannel(ch) {
                     const arr = new Uint8Array(await new Blob(f.chunks).arrayBuffer());
                     const saved = await ipcRenderer.invoke('save-file', { name: f.name, buffer: arr });
                     fileToast(saved ? ('Saved: ' + saved) : 'Save cancelled');
+                } else if (m.t === 'clip-img-meta') {
+                    incomingClipImg = { chunks: [], sig: m.sig || '' };
+                } else if (m.t === 'clip-img-end' && incomingClipImg) {
+                    const im = incomingClipImg; incomingClipImg = null;
+                    const buf = Buffer.concat(im.chunks.map((c) => Buffer.from(c)));
+                    lastRemoteClipSig = im.sig || '';
+                    lastClipSig = im.sig || '';
+                    await ipcRenderer.invoke('write-clipboard-image', buf.toString('base64'));
+                } else if (m.t === 'clip-file-batch') {
+                    incomingClipBatch = { batchId: m.batchId, dir: getClipboardTempDir(m.batchId), saved: [], cur: null, sig: m.sig || '' };
+                } else if (m.t === 'clip-file-meta' && incomingClipBatch && incomingClipBatch.batchId === m.batchId) {
+                    const target = path.join(incomingClipBatch.dir, sanitizeFileName(m.name));
+                    incomingClipBatch.cur = { target, stream: fs.createWriteStream(target) };
+                } else if (m.t === 'clip-file-end' && incomingClipBatch && incomingClipBatch.cur) {
+                    const cur = incomingClipBatch.cur; incomingClipBatch.cur = null;
+                    await new Promise((res) => cur.stream.end(res));
+                    incomingClipBatch.saved.push(cur.target);
+                } else if (m.t === 'clip-file-batch-end' && incomingClipBatch) {
+                    const b = incomingClipBatch; incomingClipBatch = null;
+                    if (b.saved.length > 0) {
+                        lastRemoteClipSig = b.sig || '';
+                        lastClipSig = b.sig || '';
+                        await ipcRenderer.invoke('write-clipboard-files', b.saved);
+                    }
                 }
             } catch (_) {}
-        } else if (incomingFile) incomingFile.chunks.push(e.data);
+        } else {
+            if (incomingClipBatch && incomingClipBatch.cur) {
+                incomingClipBatch.cur.stream.write(Buffer.from(e.data));
+            } else if (incomingClipImg) {
+                incomingClipImg.chunks.push(e.data);
+            } else if (incomingFile) {
+                incomingFile.chunks.push(e.data);
+            }
+        }
     };
 }
 
+let hClipBusy = false;
 function startClipboardWatcher() {
     if (clipboardTimer) clearInterval(clipboardTimer);
     clipboardTimer = setInterval(async () => {
-        if (!hostConfig.clipboardSyncEnabled || !inputChannel || inputChannel.readyState !== 'open') return;
-        const txt = await ipcRenderer.invoke('read-clipboard');
-        if (txt && txt !== lastClipboardText && txt !== lastRemoteClipboardText) {
-            lastClipboardText = txt;
-            sendControlMessage({ type: 'clipboard', text: txt });
+        if (hClipBusy || !hostConfig.clipboardSyncEnabled || !inputChannel || inputChannel.readyState !== 'open') return;
+        hClipBusy = true;
+        try {
+            const snap = await ipcRenderer.invoke('read-clipboard-snapshot');
+            if (!snap || snap.kind === 'empty' || !snap.sig || snap.sig === lastClipSig || snap.sig === lastRemoteClipSig) return;
+            lastClipSig = snap.sig;
+            if (snap.kind === 'text') {
+                lastClipboardText = snap.text;
+                sendControlMessage({ type: 'clipboard', text: snap.text, sig: snap.sig });
+            } else if (snap.kind === 'image' && fileChannel && fileChannel.readyState === 'open') {
+                await sendClipboardImageOverDc(fileChannel, snap.pngBase64, snap.sig);
+            } else if (snap.kind === 'files' && !snap.oversized && fileChannel && fileChannel.readyState === 'open') {
+                await sendClipboardFilesOverDc(fileChannel, snap.files, snap.totalSize, snap.sig, 'host');
+            }
+        } catch (_) {
+        } finally {
+            hClipBusy = false;
         }
     }, 1200);
+}
+
+async function pollHostUacState(forceFrame = false) {
+    if (!inputChannel || inputChannel.readyState !== 'open') return;
+    try {
+        const st = await ipcRenderer.invoke('uac-status');
+        if (!st) return;
+        if (st.active !== hostUacWasActive || forceFrame) {
+            hostUacWasActive = Boolean(st.active);
+            sendControlMessage({ type: 'uac-status', active: Boolean(st.active), desktop: st.desktop, bridgeAvailable: Boolean(st.bridgeAvailable) });
+        }
+        if (st.active && st.bridgeAvailable && (forceFrame || Date.now() - hostUacLastFrameTs > 650)) {
+            hostUacLastFrameTs = Date.now();
+            const cap = await ipcRenderer.invoke('uac-capture');
+            if (cap && cap.ok && cap.dataUrl) {
+                sendControlMessage({ type: 'uac-frame', dataUrl: cap.dataUrl, ts: Date.now() });
+            }
+        }
+    } catch (_) {}
+}
+
+function startHostUacWatcher() {
+    if (hostUacTimer) clearInterval(hostUacTimer);
+    hostUacTimer = setInterval(() => { pollHostUacState(false); }, 700);
 }
 
 async function handleIncomingControlMessage(msg) {
@@ -968,11 +2083,47 @@ async function handleIncomingControlMessage(msg) {
     if (msg.type === 'switch-display' && typeof msg.displayIndex === 'number') return switchCaptureDisplay(msg.displayIndex);
     if (msg.type === 'stream-options') return applyVideoParameters(msg.quality || currentOfferQuality || '1080p', msg);
     if (msg.type === 'clipboard' && hostConfig.clipboardSyncEnabled && typeof msg.text === 'string') {
+        lastRemoteClipSig = msg.sig || ('T:' + msg.text.length);
+        lastClipSig = lastRemoteClipSig;
         lastRemoteClipboardText = msg.text; lastClipboardText = msg.text;
         await ipcRenderer.invoke('write-clipboard', msg.text);
         return;
     }
+    if (msg.type === 'uac-action') {
+        const res = await ipcRenderer.invoke('uac-action', msg);
+        if (!res || !res.bridgeAvailable) {
+            if (msg.action === 'yes' || msg.action === 'allow') {
+                ipcRenderer.send('inject', { type: 'key_combo', codes: ['AltLeft', 'KeyY'] });
+            } else if (msg.action === 'no' || msg.action === 'deny') {
+                ipcRenderer.send('inject', { type: 'key_combo', codes: ['AltLeft', 'KeyN'] });
+            }
+            sendControlMessage({
+                type: 'uac-ack',
+                ok: false,
+                action: msg.action,
+                bridgeAvailable: false,
+                message: 'Session-0 UAC Service not installed on remote PC. Sent fallback Alt+' + ((msg.action === 'no' || msg.action === 'deny') ? 'N' : 'Y') + '.'
+            });
+        } else {
+            sendControlMessage({ type: 'uac-ack', ok: Boolean(res.ok), action: msg.action, bridgeAvailable: true, message: res.raw || '' });
+            if (res.ok) setTimeout(() => pollHostUacState(true), 350);
+        }
+        return;
+    }
+    if (msg.type === 'uac-refresh') {
+        await pollHostUacState(true);
+        return;
+    }
     if (msg.type === 'request-host-info') return sendHostInfo();
+    if (msg.type === 'power-control') {
+        const res = await ipcRenderer.invoke('system-power', { action: msg.action, delaySec: msg.delaySec });
+        sendControlMessage({ type: 'power-ack', ...(res || { ok: false, action: msg.action, error: 'No response' }) });
+        return;
+    }
+    if (msg.type === 'request-cursor-pos') {
+        ipcRenderer.send('inject', { type: 'request-cursor-pos' });
+        return;
+    }
     ipcRenderer.send('inject', msg);
 }
 
@@ -980,6 +2131,14 @@ ipcRenderer.on('host-volume', (_e, vol) => {
     if (vol && typeof vol.volume === 'number') {
         sendControlMessage({ type: 'host-volume', volume: vol.volume, muted: Boolean(vol.muted) });
     }
+});
+
+ipcRenderer.on('input-injected', (_e, info) => {
+    if (info) sendControlMessage({ type: 'input-ack', ...info });
+});
+
+ipcRenderer.on('host-cursor-pos', (_e, pos) => {
+    if (pos) sendControlMessage({ type: 'cursor-pos', ...pos });
 });
 
 async function connectSocket() {
@@ -1196,6 +2355,7 @@ async function start() {
     showCode(deviceId);
 
     startClipboardWatcher();
+    startHostUacWatcher();
     connectSocket();
 
     quickConnectBtn.addEventListener('click', () => {

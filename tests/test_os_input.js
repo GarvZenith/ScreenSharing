@@ -2,7 +2,7 @@ const assert = require('assert');
 const path = require('path');
 const osInput = require('../host-app/os-input');
 const { tuneSdpForScreenShare, resolveGrabBinary } = require('../host-app/nocursor-capture');
-const { OSInputController, mapCoordsToBounds, clampRelativeDelta, buildSendKeys } = osInput;
+const { OSInputController, mapCoordsToBounds, clampRelativeDelta, buildSendKeys, buildPowerArgs } = osInput;
 
 console.log('=== HOST OS-INPUT UNIT TEST SUITE ===');
 
@@ -68,6 +68,25 @@ assert.strictEqual(writes[12], 'volset;75');
 assert.strictEqual(writes[13], 'volstep;10');
 assert.strictEqual(writes[14], 'volmute;toggle');
 assert.strictEqual(writes.length, 15, 'Disabled controller must ignore incoming click');
+
+// 4b. Remote power argument builder & cursor position request
+assert.deepStrictEqual(buildPowerArgs('shutdown', 5), ['/s', '/f', '/t', '5', '/c', 'Remote shutdown requested from StreamLink Pro']);
+assert.deepStrictEqual(buildPowerArgs('restart', 10), ['/r', '/f', '/t', '10', '/c', 'Remote restart requested from StreamLink Pro']);
+assert.deepStrictEqual(buildPowerArgs('abort'), ['/a']);
+assert.strictEqual(buildPowerArgs('format-c'), null);
+ctrl.setEnabled(true);
+ctrl.handleEvent({ type: 'request-cursor-pos' });
+assert.strictEqual(writes[15], 'getpos');
+
+// 4c. Win/Meta shortcut + release-modifiers
+ctrl.handleEvent({ type: 'keydown', code: 'KeyD', metaKey: true, autoRelease: true });
+assert.strictEqual(writes[16], 'kd;91;1'); // MetaLeft (extended)
+assert.strictEqual(writes[17], 'kd;68;0'); // KeyD
+assert.strictEqual(writes[18], 'ku;68;0');
+assert.strictEqual(writes[19], 'ku;91;1');
+const beforeRel = writes.length;
+ctrl.handleEvent({ type: 'release-modifiers' });
+assert.strictEqual(writes.length - beforeRel, 8, 'release-modifiers must emit keyup for all 8 modifier keys');
 
 // 5. Cursor-free capture binary & SDP clarity tuning
 const grabBin = resolveGrabBinary(path.join(__dirname, '../host-app'));

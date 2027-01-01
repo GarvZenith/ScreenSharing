@@ -48,6 +48,13 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
     private var curW = 0
     private var curH = 0
     private var pendingQuality = "720p"
+    private val updateHandler = Handler(Looper.getMainLooper())
+    private val updateRunnable = object : Runnable {
+        override fun run() {
+            AgentAutoUpdater.checkAsync(this@AgentForegroundService)
+            updateHandler.postDelayed(this, 60 * 60 * 1000L)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -60,6 +67,7 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         promoteForeground(withMediaProjection = false, text = "Running in background — Waiting for Fleet")
         acquireWakeLock()
         registerNetworkWatcher()
+        updateHandler.postDelayed(updateRunnable, 15_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -372,6 +380,7 @@ class AgentForegroundService : Service(), AgentSignaling.Listener {
         } catch (_: Exception) {}
         networkCallback = null
         releaseWakeLock()
+        updateHandler.removeCallbacks(updateRunnable)
         webRtc?.close(); webRtc = null
         signaling?.stopHosting()
         signaling?.disconnect()

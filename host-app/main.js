@@ -13,6 +13,8 @@ const os = require('os');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const osInput = require('./os-input');
+const clipSync = require('./clipboard-sync');
+const uacBridge = require('./uac-bridge');
 const defaultConfig = require('./config');
 const { autoUpdater } = require('electron-updater');
 
@@ -146,6 +148,29 @@ ipcMain.handle('read-clipboard', () => {
 
 ipcMain.handle('write-clipboard', (_e, text) => {
     try { clipboard.writeText(String(text || '')); return true; } catch (e) { return false; }
+});
+
+ipcMain.handle('read-clipboard-snapshot', () => clipSync.readClipboardSnapshot(clipboard));
+
+ipcMain.handle('write-clipboard-image', (_e, pngBase64) => {
+    try {
+        const buf = Buffer.from(String(pngBase64 || ''), 'base64');
+        const img = nativeImage.createFromBuffer(buf);
+        if (img.isEmpty()) return false;
+        clipboard.writeImage(img);
+        return true;
+    } catch (_) { return false; }
+});
+
+ipcMain.handle('write-clipboard-files', async (_e, filePaths) => {
+    return clipSync.writeClipboardFiles(filePaths);
+});
+
+ipcMain.handle('uac-status', () => uacBridge.getUacStatus());
+ipcMain.handle('uac-capture', () => uacBridge.captureUacFrameDataUrl());
+ipcMain.handle('uac-action', (_e, payload) => {
+    const p = payload || {};
+    return uacBridge.sendUacDecision(p.action, p.xPercent, p.yPercent);
 });
 
 ipcMain.handle('open-viewer-window', (_e, url) => {
@@ -361,9 +386,75 @@ function createWindow(startHidden = false) {
     win.on('close', (e) => {
         if (!isQuitting) {
             e.preventDefault();
+            if (win.isFullScreen()) {
+                try { win.setFullScreen(false); } catch (_) {}
+            }
             win.hide();
         }
     });
+
+    // Guarantee Escape / F11 ALWAYS exits fullscreen (even if a button or video element holds focus)
+    // And intercept Electron-swallowed OS/app shortcuts while remote viewer keyboard capture is active.
+    win.webContents.on('before-input-event', (event, input) => {
+        if (!win || win.isDestroyed()) return;
+        const isDown = input.type === 'keyDown';
+        const isUp = input.type === 'keyUp';
+        if (isDown && win.isFullScreen() && !input.control && !input.alt && !input.shift && !input.meta && (input.key === 'Escape' || input.key === 'F11')) {
+            event.preventDefault();
+            try { win.setFullScreen(false); } catch (_) {}
+            try { win.webContents.send('force-exit-fullscreen'); } catch (_) {}
+            return;
+        }
+        if (win.isFocused() && viewerKeyboardCaptureActive && (isDown || isUp)) {
+            const code = input.code || '';
+            const key = input.key || '';
+            const isInterceptedShortcut =
+                (input.alt && (code === 'F4' || code === 'Tab' || code === 'ArrowLeft' || code === 'ArrowRight')) ||
+                (input.control && ['KeyW', 'KeyR', 'KeyQ', 'KeyN', 'KeyP', 'KeyH', 'KeyM', 'Digit0', 'Equal', 'Minus', 'Tab', 'KeyI'].includes(code)) ||
+                (input.meta) ||
+                code === 'MetaLeft' || code === 'MetaRight' ||
+                code === 'F5' || code === 'F12' ||
+                (code === 'F11' && !win.isFullScreen());
+
+            if (isInterceptedShortcut) {
+                event.preventDefault();
+                try {
+                    win.webContents.send('remote-key-event', {
+                        type: isDown ? 'keydown' : 'keyup',
+                        key,
+                        code,
+                        ctrlKey: Boolean(input.control),
+                        altKey: Boolean(input.alt),
+                        shiftKey: Boolean(input.shift),
+                        metaKey: Boolean(input.meta)
+                    });
+                } catch (_) {}
+            }
+        }
+    });
+
+    win.on('blur', () => {
+        viewerKeyboardCaptureActive = false;
+        if (win && !win.isDestroyed()) {
+            try { win.webContents.send('viewer-window-blur'); } catch (_) {}
+        }
+    });
+
+    win.on('focus', () => {
+        if (win && !win.isDestroyed()) {
+            try { win.webContents.send('viewer-window-focus'); } catch (_) {}
+        }
+    });
+
+    const emitFs = (isFs) => {
+        if (win && !win.isDestroyed()) {
+            try { win.webContents.send('fullscreen-state', Boolean(isFs)); } catch (_) {}
+        }
+    };
+    win.on('enter-full-screen', () => emitFs(true));
+    win.on('leave-full-screen', () => emitFs(false));
+    win.on('enter-html-full-screen', () => emitFs(true));
+    win.on('leave-html-full-screen', () => emitFs(false));
 }
 
 function createTray() {
@@ -395,11 +486,75 @@ function createTray() {
 
 let displayBlockerId = null;
 let appBlockerId = null;
+let viewerKeyboardCaptureActive = false;
+
+ipcMain.on('viewer-keyboard-active', (_e, active) => {
+    viewerKeyboardCaptureActive = Boolean(active);
+});
 
 ipcMain.handle('get-system-volume', () => osInput.getVolume());
 
+ipcMain.handle('get-input-health', () => ({
+    enabled: Boolean(osInput.enabled),
+    psAlive: osInput.isAlive(),
+    psReady: Boolean(osInput.psReady)
+}));
+
+ipcMain.handle('exit-fullscreen', () => {
+    if (win && !win.isDestroyed()) {
+        try { if (win.isFullScreen()) win.setFullScreen(false); } catch (_) {}
+        return false;
+    }
+    return false;
+});
+
+ipcMain.handle('set-fullscreen', (_e, flag) => {
+    if (win && !win.isDestroyed()) {
+        try { win.setFullScreen(Boolean(flag)); } catch (_) {}
+        return win.isFullScreen();
+    }
+    return false;
+});
+
+ipcMain.handle('is-fullscreen', () => Boolean(win && !win.isDestroyed() && win.isFullScreen()));
+
+ipcMain.handle('system-power', async (_e, payload) => {
+    if (!osInput.enabled) {
+        return { ok: false, error: 'Remote control is disabled on this PC.' };
+    }
+    const action = String((payload && payload.action) || '').trim().toLowerCase();
+    const delaySec = payload && payload.delaySec !== undefined ? payload.delaySec : 5;
+    const args = osInput.buildPowerArgs(action, delaySec);
+    if (!args) return { ok: false, error: 'Invalid power action.' };
+    if (process.platform !== 'win32') return { ok: false, error: 'Power actions only supported on Windows.' };
+    try {
+        await execFileAsync('shutdown', args, { timeout: 8000, windowsHide: true });
+        return { ok: true, action, delaySec: Math.max(0, Math.min(300, Math.round(Number(delaySec) || 0))) };
+    } catch (err) {
+        return { ok: false, action, error: (err && err.message) ? err.message : String(err) };
+    }
+});
+
+let lastInjectAckTs = 0;
 ipcMain.on('inject', (_event, eventData) => {
+    if (!eventData || !osInput.enabled) return;
     osInput.handleEvent(eventData);
+    const t = eventData.type;
+    if (win && !win.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove')) {
+        const now = Date.now();
+        if (t !== 'mousemove' && t !== 'touchmove' || now - lastInjectAckTs > 200) {
+            lastInjectAckTs = now;
+            try {
+                win.webContents.send('input-injected', {
+                    type: t,
+                    xPercent: eventData.xPercent,
+                    yPercent: eventData.yPercent,
+                    psAlive: osInput.isAlive(),
+                    ts: now
+                });
+            } catch (_) {}
+        }
+    }
 });
 
 ipcMain.on('viewer-active', (_event, active) => {
@@ -450,6 +605,9 @@ if (!gotLock) {
         osInput.onVolumeState = (vol) => {
             if (win && !win.isDestroyed()) win.webContents.send('host-volume', vol);
         };
+        osInput.onCursorPos = (pos) => {
+            if (win && !win.isDestroyed()) win.webContents.send('host-cursor-pos', pos);
+        };
         selectedAudioEnabled = cfg.audioEnabled;
 
         session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
@@ -468,9 +626,10 @@ if (!gotLock) {
         createWindow(startBackground);
 
         try {
+            autoUpdater.autoDownload = true;
             autoUpdater.autoInstallOnAppQuit = true;
             autoUpdater.checkForUpdatesAndNotify();
-            setInterval(() => { try { autoUpdater.checkForUpdates(); } catch (e) {} }, 6 * 60 * 60 * 1000);
+            setInterval(() => { try { autoUpdater.checkForUpdatesAndNotify(); } catch (e) {} }, 60 * 60 * 1000);
         } catch (e) {
             console.error('[autoUpdater]', e);
         }

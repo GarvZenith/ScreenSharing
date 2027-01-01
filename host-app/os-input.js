@@ -76,16 +76,37 @@ function clampRelativeDelta(v, limit = 500) {
     return Math.max(-limit, Math.min(limit, n));
 }
 
+function buildPowerArgs(action, delaySec = 5) {
+    const act = String(action || '').trim().toLowerCase();
+    const delay = Math.max(0, Math.min(300, Math.round(Number(delaySec) || 0)));
+    if (act === 'shutdown') return ['/s', '/f', '/t', String(delay), '/c', 'Remote shutdown requested from StreamLink Pro'];
+    if (act === 'restart' || act === 'reboot') return ['/r', '/f', '/t', String(delay), '/c', 'Remote restart requested from StreamLink Pro'];
+    if (act === 'abort' || act === 'cancel') return ['/a'];
+    return null;
+}
+
 class OSInputController {
     constructor(options = {}) {
         this.ps = null;
+        this.psReady = false;
+        this.psStarting = false;
+        this._pendingLines = [];
+        this._noSpawn = Boolean(options.noSpawn);
         this.displayBounds = null; // { x, y, width, height } in physical pixels
         this.enabled = true;
         this.lastVolume = { volume: 50, muted: false };
+        this.lastCursorPos = null;
         this.onVolumeState = null;
-        if (process.platform === 'win32' && !options.noSpawn) {
+        this.onCursorPos = null;
+        this.onInputError = null;
+        this._lastRespawnTs = 0;
+        if (process.platform === 'win32' && !this._noSpawn) {
             this.initPowerShell();
         }
+    }
+
+    isAlive() {
+        return Boolean(this.ps && !this.ps.killed && this.ps.stdin && this.ps.stdin.writable);
     }
 
     setEnabled(flag) {
@@ -156,7 +177,14 @@ public class WinInput {
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, int extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint uCode, uint uMapType);
     [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    public static void KeyEvent(byte vk, bool up, bool extended) {
+        uint scan = MapVirtualKey((uint)vk, 0);
+        uint flags = (up ? 0x0002u : 0x0000u) | (extended ? 0x0001u : 0x0000u);
+        keybd_event(vk, (byte)scan, flags, UIntPtr.Zero);
+    }
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] public static extern IntPtr CreateCursor(IntPtr hInst, int xHot, int yHot, int nWidth, int nHeight, byte[] pvANDPlane, byte[] pvXORPlane);
     [DllImport("user32.dll")] public static extern bool SetSystemCursor(IntPtr hcur, uint id);
@@ -179,6 +207,32 @@ public class WinInput {
 
     public static void ShowCursor() {
         SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0);
+    }
+
+    public static void MoveAbs(int x, int y) {
+        // Fast path: SetCursorPos alone avoids double kernel cursor dispatch on every mouse move
+        if (SetCursorPos(x, y)) return;
+        // Fallback: normalized virtual-desktop SendInput
+        int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+        int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+        int vw = Math.Max(1, GetSystemMetrics(78)); // SM_CXVIRTUALSCREEN
+        int vh = Math.Max(1, GetSystemMetrics(79)); // SM_CYVIRTUALSCREEN
+        int normX = (int)Math.Round(((double)(x - vx) * 65535.0) / Math.Max(1, vw - 1));
+        int normY = (int)Math.Round(((double)(y - vy) * 65535.0) / Math.Max(1, vh - 1));
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = 0; // INPUT_MOUSE
+        inputs[0].U.mi.dx = Math.Max(0, Math.Min(65535, normX));
+        inputs[0].U.mi.dy = Math.Max(0, Math.Min(65535, normY));
+        inputs[0].U.mi.dwFlags = 0x0001 | 0x8000 | 0x4000; // MOVE | ABSOLUTE | VIRTUALDESK
+        SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void MouseBtn(uint flag) {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = 0; // INPUT_MOUSE
+        inputs[0].U.mi.dwFlags = flag;
+        uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0) mouse_event(flag, 0, 0, 0, 0);
     }
 
     public static void SendUnicodeString(string s) {
@@ -276,9 +330,12 @@ public class WinAudio {
     }
 }
 "@
-[WinInput]::SetProcessDPIAware()
+[WinInput]::SetProcessDPIAware() | Out-Null
 
 $dispX = 0; $dispY = 0; $dispW = 0; $dispH = 0
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+[Console]::Out.WriteLine("READY")
+[Console]::Out.Flush()
 
 while ($true) {
     $line = [Console]::ReadLine()
@@ -293,6 +350,18 @@ while ($true) {
             $dispW = [int]$parts[3]; $dispH = [int]$parts[4]
         } else {
             $dispX = 0; $dispY = 0; $dispW = 0; $dispH = 0
+        }
+        continue
+    }
+    if ($cmd -eq 'getpos') {
+        $pt = New-Object POINT
+        if ([WinInput]::GetCursorPos([ref]$pt)) {
+            $w = if ($dispW -gt 0) { $dispW } else { [Math]::Max(1, [WinInput]::GetSystemMetrics(0)) }
+            $h = if ($dispH -gt 0) { $dispH } else { [Math]::Max(1, [WinInput]::GetSystemMetrics(1)) }
+            $px = [Math]::Max(0.0, [Math]::Min(1.0, ($pt.X - $dispX) / [double][Math]::Max(1, $w - 1)))
+            $py = [Math]::Max(0.0, [Math]::Min(1.0, ($pt.Y - $dispY) / [double][Math]::Max(1, $h - 1)))
+            [Console]::Out.WriteLine("POS;" + $px.ToString("F4", $inv) + ";" + $py.ToString("F4", $inv))
+            [Console]::Out.Flush()
         }
         continue
     }
@@ -349,45 +418,52 @@ while ($true) {
         continue
     }
     if ($cmd -eq 'kd') {
-        $vk = [byte][int]$parts[1]; $f = 0; if ($parts.Length -gt 2 -and $parts[2] -eq '1') { $f = 1 }
-        [WinInput]::keybd_event($vk, 0, $f, [UIntPtr]::Zero); continue
+        $vk = [byte][int]$parts[1]; $ext = ($parts.Length -gt 2 -and $parts[2] -eq '1')
+        [WinInput]::KeyEvent($vk, $false, $ext); continue
     }
     if ($cmd -eq 'ku') {
-        $vk = [byte][int]$parts[1]; $f = 2; if ($parts.Length -gt 2 -and $parts[2] -eq '1') { $f = 3 }
-        [WinInput]::keybd_event($vk, 0, $f, [UIntPtr]::Zero); continue
+        $vk = [byte][int]$parts[1]; $ext = ($parts.Length -gt 2 -and $parts[2] -eq '1')
+        [WinInput]::KeyEvent($vk, $true, $ext); continue
     }
     if ($parts.Length -lt 3) { continue }
 
     if ($parts[1] -ne '' -and $parts[2] -ne '') {
-        $w = if ($dispW -gt 0) { $dispW } else { [WinInput]::GetSystemMetrics(0) }
-        $h = if ($dispH -gt 0) { $dispH } else { [WinInput]::GetSystemMetrics(1) }
-        $targetX = $dispX + [int]($w * [double]$parts[1])
-        $targetY = $dispY + [int]($h * [double]$parts[2])
-        [WinInput]::SetCursorPos($targetX, $targetY)
+        $w = if ($dispW -gt 0) { $dispW } else { [Math]::Max(1, [WinInput]::GetSystemMetrics(0)) }
+        $h = if ($dispH -gt 0) { $dispH } else { [Math]::Max(1, [WinInput]::GetSystemMetrics(1)) }
+        $fx = 0.0; $fy = 0.0
+        [void][double]::TryParse($parts[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$fx)
+        [void][double]::TryParse($parts[2], [System.Globalization.NumberStyles]::Float, $inv, [ref]$fy)
+        $fx = [Math]::Max(0.0, [Math]::Min(1.0, $fx))
+        $fy = [Math]::Max(0.0, [Math]::Min(1.0, $fy))
+        $targetX = $dispX + [int][Math]::Round([Math]::Max(0, $w - 1) * $fx)
+        $targetY = $dispY + [int][Math]::Round([Math]::Max(0, $h - 1) * $fy)
+        [WinInput]::MoveAbs($targetX, $targetY)
     }
 
     $btn = if ($parts.Length -gt 3) { $parts[3] } else { 'left' }
 
     if ($cmd -eq 'click') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) }
-        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0020, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0040, 0, 0, 0, 0) }
-        else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 15; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::MouseBtn(0x0008); Start-Sleep -Milliseconds 15; [WinInput]::MouseBtn(0x0010) }
+        elseif ($btn -eq 'middle') { [WinInput]::MouseBtn(0x0020); Start-Sleep -Milliseconds 15; [WinInput]::MouseBtn(0x0040) }
+        else { [WinInput]::MouseBtn(0x0002); Start-Sleep -Milliseconds 15; [WinInput]::MouseBtn(0x0004) }
     } elseif ($cmd -eq 'dblclick') {
-        [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 12; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0)
+        [WinInput]::MouseBtn(0x0002); Start-Sleep -Milliseconds 12; [WinInput]::MouseBtn(0x0004)
         Start-Sleep -Milliseconds 35
-        [WinInput]::mouse_event(0x0002, 0, 0, 0, 0); Start-Sleep -Milliseconds 12; [WinInput]::mouse_event(0x0004, 0, 0, 0, 0)
+        [WinInput]::MouseBtn(0x0002); Start-Sleep -Milliseconds 12; [WinInput]::MouseBtn(0x0004)
     } elseif ($cmd -eq 'down') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0008, 0, 0, 0, 0) }
-        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0020, 0, 0, 0, 0) }
-        else { [WinInput]::mouse_event(0x0002, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::MouseBtn(0x0008) }
+        elseif ($btn -eq 'middle') { [WinInput]::MouseBtn(0x0020) }
+        else { [WinInput]::MouseBtn(0x0002) }
     } elseif ($cmd -eq 'up') {
-        if ($btn -eq 'right') { [WinInput]::mouse_event(0x0010, 0, 0, 0, 0) }
-        elseif ($btn -eq 'middle') { [WinInput]::mouse_event(0x0040, 0, 0, 0, 0) }
-        else { [WinInput]::mouse_event(0x0004, 0, 0, 0, 0) }
+        if ($btn -eq 'right') { [WinInput]::MouseBtn(0x0010) }
+        elseif ($btn -eq 'middle') { [WinInput]::MouseBtn(0x0040) }
+        else { [WinInput]::MouseBtn(0x0004) }
     }
 }
 `;
         try {
+            this.psStarting = true;
+            this.psReady = false;
             this.ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true });
             this._stdoutBuf = '';
             this.ps.stdout.on('data', (chunk) => {
@@ -396,28 +472,80 @@ while ($true) {
                 while ((nl = this._stdoutBuf.indexOf('\n')) >= 0) {
                     const line = this._stdoutBuf.slice(0, nl).trim();
                     this._stdoutBuf = this._stdoutBuf.slice(nl + 1);
-                    if (line.startsWith('VOL;')) {
+                    if (line === 'READY') {
+                        this.psReady = true;
+                        this.psStarting = false;
+                        if (this.displayBounds) {
+                            this._rawWrite(`bounds;${this.displayBounds.x};${this.displayBounds.y};${this.displayBounds.width};${this.displayBounds.height}`);
+                        }
+                        while (this._pendingLines.length > 0) {
+                            this._rawWrite(this._pendingLines.shift());
+                        }
+                    } else if (line.startsWith('VOL;')) {
                         const seg = line.split(';');
                         const pct = Math.max(0, Math.min(100, parseInt(seg[1], 10) || 0));
                         const muted = seg[2] === '1';
                         this.lastVolume = { volume: pct, muted };
                         if (typeof this.onVolumeState === 'function') this.onVolumeState(this.lastVolume);
+                    } else if (line.startsWith('POS;')) {
+                        const seg = line.split(';');
+                        const xPercent = parseFloat(seg[1]);
+                        const yPercent = parseFloat(seg[2]);
+                        if (isFinite(xPercent) && isFinite(yPercent)) {
+                            this.lastCursorPos = { xPercent, yPercent, ts: Date.now() };
+                            if (typeof this.onCursorPos === 'function') this.onCursorPos(this.lastCursorPos);
+                        }
                     }
                 }
             });
-            this.ps.stderr.on('data', (d) => console.error('[OSInput PowerShell Warning]:', d.toString()));
-            this.ps.on('exit', () => {
-                console.log('[-] OSInput PowerShell process closed.');
+            this.ps.stderr.on('data', (d) => {
+                const msg = d.toString().trim();
+                console.error('[OSInput PowerShell Warning]:', msg);
+                if (typeof this.onInputError === 'function' && msg) this.onInputError(msg);
+            });
+            this.ps.on('exit', (code) => {
+                console.log(`[-] OSInput PowerShell process closed (code=${code}).`);
                 this.ps = null;
+                this.psReady = false;
+                this.psStarting = false;
+            });
+            this.ps.stdin.on('error', () => {
+                this.psReady = false;
             });
             this.getVolume();
         } catch (e) {
+            this.psStarting = false;
             console.error('[OSInput Init Error]:', e);
         }
     }
 
+    _rawWrite(line) {
+        if (this.ps && this.ps.stdin && this.ps.stdin.writable) {
+            try { this.ps.stdin.write(line + '\n'); return true; } catch (_) {}
+        }
+        return false;
+    }
+
     _write(line) {
-        if (this.ps && this.ps.stdin.writable) this.ps.stdin.write(line + '\n');
+        if (!this._noSpawn && process.platform === 'win32' && !this.isAlive() && !this.psStarting) {
+            const now = Date.now();
+            if (now - this._lastRespawnTs > 1500) {
+                this._lastRespawnTs = now;
+                this.initPowerShell();
+            }
+        }
+        if (this.psReady || !this.psStarting) {
+            if (!this._rawWrite(line) && !this._noSpawn && this._pendingLines.length < 40) {
+                this._pendingLines.push(line);
+            }
+        } else if (this._pendingLines.length < 40) {
+            this._pendingLines.push(line);
+        }
+    }
+
+    requestCursorPos() {
+        this._write('getpos');
+        return this.lastCursorPos;
     }
 
     destroy() {
@@ -494,6 +622,9 @@ while ($true) {
                 // Stream cursor hiding is handled by capture layer so the physical laptop cursor stays visible.
                 this.showCursor();
                 break;
+            case 'request-cursor-pos':
+                this.requestCursorPos();
+                break;
             case 'audio-control':
                 if (d.action === 'set-volume') this.setVolume(d.volume);
                 else if (d.action === 'step-up') this.stepVolume(d.step || 5);
@@ -526,8 +657,13 @@ while ($true) {
                 this.typeText(d.text); break;
             case 'key_combo':
                 this.keyCombo(d.codes); break;
+            case 'release-modifiers':
+                ['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight']
+                    .forEach((m) => this.keyUp(m));
+                break;
             case 'keydown':
                 if (d.code && VK[d.code] !== undefined) {
+                    if (d.metaKey && !d.code.startsWith('Meta')) this.keyDown('MetaLeft');
                     if (d.ctrlKey && !d.code.startsWith('Control')) this.keyDown('ControlLeft');
                     if (d.altKey && !d.code.startsWith('Alt')) this.keyDown('AltLeft');
                     if (d.shiftKey && !d.code.startsWith('Shift')) this.keyDown('ShiftLeft');
@@ -537,8 +673,9 @@ while ($true) {
                         if (d.shiftKey && !d.code.startsWith('Shift')) this.keyUp('ShiftLeft');
                         if (d.altKey && !d.code.startsWith('Alt')) this.keyUp('AltLeft');
                         if (d.ctrlKey && !d.code.startsWith('Control')) this.keyUp('ControlLeft');
+                        if (d.metaKey && !d.code.startsWith('Meta')) this.keyUp('MetaLeft');
                     }
-                } else if (d.key && d.key.length === 1 && !d.ctrlKey && !d.altKey) {
+                } else if (d.key && d.key.length === 1 && !d.ctrlKey && !d.altKey && !d.metaKey) {
                     this.typeText(d.key);
                 } else {
                     const sk = buildSendKeys(d);
@@ -560,4 +697,5 @@ instance.VK = VK;
 instance.buildSendKeys = buildSendKeys;
 instance.mapCoordsToBounds = mapCoordsToBounds;
 instance.clampRelativeDelta = clampRelativeDelta;
+instance.buildPowerArgs = buildPowerArgs;
 module.exports = instance;

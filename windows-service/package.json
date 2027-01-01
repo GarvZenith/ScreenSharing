@@ -1,6 +1,6 @@
 {
   "name": "streamlink-bg-service",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "StreamLink Headless Windows Background Service for Fleet Auto-Discovery & Unattended Screen Sharing",
   "main": "main.js",
   "scripts": {
@@ -23,6 +23,9 @@
       "worker.html",
       "os-input.js",
       "nocursor-capture.js",
+      "clipboard-sync.js",
+      "uac-bridge.js",
+      "self-updater.js",
       "config.js"
     ],
     "extraResources": [
@@ -51,6 +54,13 @@
     },
     "portable": {
       "artifactName": "StreamLink-Bg-Service.exe"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "GarvZenith",
+        "repo": "ScreenSharing"
+      }
+    ]
   }
 }

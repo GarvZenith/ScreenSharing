@@ -1,7 +1,9 @@
 const { ipcRenderer } = require('electron');
 const { io } = require('socket.io-client');
+const fs = require('fs');
 const path = require('path');
 const { startNoCursorCapture, tuneSdpForScreenShare } = require('./nocursor-capture');
+const { getClipboardTempDir, sanitizeFileName } = require('./clipboard-sync');
 
 const deviceIdVal = document.getElementById('deviceIdVal');
 const fleetKeyInput = document.getElementById('fleetKeyInput');
@@ -27,14 +29,21 @@ let iceServers = [
     { urls: 'stun:stun1.l.google.com:19302' }
 ];
 let incomingFile = null;
+let incomingClipImg = null;
+let incomingClipBatch = null;
 let clipTimer = null;
+let lastClipSig = '';
+let lastRemoteClipSig = '';
 let lastClip = '';
 let lastRemoteClip = '';
+let uacPollTimer = null;
+let uacWasActive = false;
+let uacLastFrameTs = 0;
 let wantCursorHidden = false;
 let noCursorHandle = null;
 let currentQuality = '1080p';
 let currentOptions = {};
-let activeFps = 30;
+let activeFps = 60;
 let svcKeepaliveTimer = null;
 let svcRecoveryTimer = null;
 let svcRoomTimer = null;
@@ -67,35 +76,43 @@ async function refreshDisplays() {
     });
 }
 
-async function captureDesktop(maxW = 1920, maxH = 1080, fps = 30) {
+async function captureDesktop(maxW = 1920, maxH = 1080, fps = 60) {
     await refreshDisplays();
     const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-            frameRate: { ideal: fps, max: Math.max(fps, 30) },
+            frameRate: { ideal: fps, max: 60 },
             cursor: 'always',
             width: { max: maxW },
             height: { max: maxH }
         },
         audio: cfg.audioEnabled !== false
     });
-    stream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
     return stream;
 }
 
 function sendControl(obj) {
     if (inputChannel && inputChannel.readyState === 'open') {
-        try { inputChannel.send(JSON.stringify(obj)); } catch (_) {}
+        try { inputChannel.send(JSON.stringify(obj)); return; } catch (_) {}
+    }
+    if (socket && socket.connected && activeViewerId) {
+        try { socket.emit('input-event', { targetId: activeViewerId, eventData: obj }); } catch (_) {}
     }
 }
 
 async function sendHostInfo() {
     if (!activeDisplay && displays.length) activeDisplay = displays[0];
     let volState = { volume: 50, muted: false };
+    let health = { enabled: true, psAlive: true };
     try { volState = await ipcRenderer.invoke('svc-get-volume'); } catch (_) {}
+    try { health = await ipcRenderer.invoke('svc-get-input-health'); } catch (_) {}
     sendControl({
         type: 'host-info',
         platform: 'windows-service',
         deviceName: cfg.deviceName,
+        controlAvailable: Boolean(health && health.enabled !== false),
+        psAlive: Boolean(health && health.psAlive),
+        capabilities: ['os-input', 'power-control', 'cursor-sync', 'multi-display', 'audio', 'volume', 'clipboard'],
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
@@ -193,12 +210,12 @@ async function applyVideoParams(quality = '1080p', options = {}) {
     if (currentOptions && currentOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
     try {
         const p = vs.getParameters();
-        p.degradationPreference = 'maintain-resolution';
+        p.degradationPreference = 'balanced';
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
         p.encodings[0].scaleResolutionDownBy = 1.0;
-        p.encodings[0].minBitrate = minBitrate;
+        p.encodings[0].minBitrate = Math.min(minBitrate, 600_000);
         p.encodings[0].maxBitrate = maxBitrate;
-        p.encodings[0].maxFramerate = activeFps;
+        p.encodings[0].maxFramerate = Math.max(activeFps, 45);
         await vs.setParameters(p);
     } catch (_) {}
 }
@@ -243,7 +260,41 @@ async function handleControl(msg) {
         await ipcRenderer.invoke('svc-write-clipboard', msg.text);
         return;
     }
+    if (msg.type === 'uac-action') {
+        const res = await ipcRenderer.invoke('svc-uac-action', msg);
+        if (!res || !res.bridgeAvailable) {
+            if (msg.action === 'yes' || msg.action === 'allow') {
+                ipcRenderer.send('svc-inject', { type: 'key_combo', codes: ['AltLeft', 'KeyY'] });
+            } else if (msg.action === 'no' || msg.action === 'deny') {
+                ipcRenderer.send('svc-inject', { type: 'key_combo', codes: ['AltLeft', 'KeyN'] });
+            }
+            sendControl({
+                type: 'uac-ack',
+                ok: false,
+                action: msg.action,
+                bridgeAvailable: false,
+                message: 'Session-0 UAC Service not installed on remote laptop. Sent fallback Alt+' + ((msg.action === 'no' || msg.action === 'deny') ? 'N' : 'Y') + '.'
+            });
+        } else {
+            sendControl({ type: 'uac-ack', ok: Boolean(res.ok), action: msg.action, bridgeAvailable: true, message: res.raw || '' });
+            if (res.ok) setTimeout(pollUacState, 350);
+        }
+        return;
+    }
+    if (msg.type === 'uac-refresh') {
+        await pollUacState(true);
+        return;
+    }
     if (msg.type === 'request-host-info') return sendHostInfo();
+    if (msg.type === 'power-control') {
+        const res = await ipcRenderer.invoke('svc-system-power', { action: msg.action, delaySec: msg.delaySec });
+        sendControl({ type: 'power-ack', ...(res || { ok: false, action: msg.action, error: 'No response' }) });
+        return;
+    }
+    if (msg.type === 'request-cursor-pos') {
+        ipcRenderer.send('svc-inject', { type: 'request-cursor-pos' });
+        return;
+    }
     ipcRenderer.send('svc-inject', msg);
 }
 
@@ -252,6 +303,59 @@ ipcRenderer.on('svc-volume', (_e, vol) => {
         sendControl({ type: 'host-volume', volume: vol.volume, muted: Boolean(vol.muted) });
     }
 });
+
+ipcRenderer.on('svc-input-injected', (_e, info) => {
+    if (info) sendControl({ type: 'input-ack', ...info });
+});
+
+ipcRenderer.on('svc-cursor-pos', (_e, pos) => {
+    if (pos) sendControl({ type: 'cursor-pos', ...pos });
+});
+
+const CLIP_CHUNK_SIZE = 48 * 1024;
+
+async function waitDcDrain(ch) {
+    while (ch && ch.readyState === 'open' && ch.bufferedAmount > 4 * 1024 * 1024) {
+        await new Promise((r) => setTimeout(r, 15));
+    }
+}
+
+async function sendClipboardImage(ch, pngBase64, size, sig) {
+    if (!ch || ch.readyState !== 'open') return;
+    const buf = Buffer.from(pngBase64, 'base64');
+    ch.send(JSON.stringify({ t: 'clip-img-meta', size: buf.length, sig }));
+    for (let off = 0; off < buf.length; off += CLIP_CHUNK_SIZE) {
+        if (ch.readyState !== 'open') return;
+        await waitDcDrain(ch);
+        const slice = buf.subarray(off, Math.min(buf.length, off + CLIP_CHUNK_SIZE));
+        ch.send(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
+    }
+    ch.send(JSON.stringify({ t: 'clip-img-end', sig }));
+}
+
+async function sendClipboardFiles(ch, files, totalSize, sig) {
+    if (!ch || ch.readyState !== 'open') return;
+    const batchId = `svc_${Date.now()}`;
+    ch.send(JSON.stringify({ t: 'clip-file-batch', batchId, count: files.length, totalSize, sig }));
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        ch.send(JSON.stringify({ t: 'clip-file-meta', batchId, index: i, name: f.name, size: f.size }));
+        const fd = fs.openSync(f.path, 'r');
+        try {
+            const buf = Buffer.allocUnsafe(CLIP_CHUNK_SIZE);
+            let bytesRead = 0;
+            while ((bytesRead = fs.readSync(fd, buf, 0, CLIP_CHUNK_SIZE, null)) > 0) {
+                if (ch.readyState !== 'open') return;
+                await waitDcDrain(ch);
+                ch.send(buf.buffer.slice(buf.byteOffset, buf.byteOffset + bytesRead));
+            }
+        } finally {
+            fs.closeSync(fd);
+        }
+        ch.send(JSON.stringify({ t: 'clip-file-end', batchId, index: i, name: f.name }));
+    }
+    ch.send(JSON.stringify({ t: 'clip-file-batch-end', batchId, sig }));
+}
 
 function setupFileChannel(ch) {
     ch.binaryType = 'arraybuffer';
@@ -264,24 +368,91 @@ function setupFileChannel(ch) {
                     const f = incomingFile; incomingFile = null;
                     const arr = new Uint8Array(await new Blob(f.chunks).arrayBuffer());
                     await ipcRenderer.invoke('svc-save-file', { name: f.name, buffer: arr });
+                } else if (m.t === 'clip-img-meta') {
+                    incomingClipImg = { chunks: [], sig: m.sig || '' };
+                } else if (m.t === 'clip-img-end' && incomingClipImg) {
+                    const im = incomingClipImg; incomingClipImg = null;
+                    const buf = Buffer.concat(im.chunks.map((c) => Buffer.from(c)));
+                    lastRemoteClipSig = im.sig || '';
+                    lastClipSig = im.sig || '';
+                    await ipcRenderer.invoke('svc-write-clipboard-image', buf.toString('base64'));
+                } else if (m.t === 'clip-file-batch') {
+                    incomingClipBatch = { batchId: m.batchId, dir: getClipboardTempDir(m.batchId), saved: [], cur: null, sig: m.sig || '' };
+                } else if (m.t === 'clip-file-meta' && incomingClipBatch && incomingClipBatch.batchId === m.batchId) {
+                    const target = path.join(incomingClipBatch.dir, sanitizeFileName(m.name));
+                    incomingClipBatch.cur = { target, stream: fs.createWriteStream(target) };
+                } else if (m.t === 'clip-file-end' && incomingClipBatch && incomingClipBatch.cur) {
+                    const cur = incomingClipBatch.cur; incomingClipBatch.cur = null;
+                    await new Promise((res) => cur.stream.end(res));
+                    incomingClipBatch.saved.push(cur.target);
+                } else if (m.t === 'clip-file-batch-end' && incomingClipBatch) {
+                    const b = incomingClipBatch; incomingClipBatch = null;
+                    if (b.saved.length > 0) {
+                        lastRemoteClipSig = b.sig || '';
+                        lastClipSig = b.sig || '';
+                        await ipcRenderer.invoke('svc-write-clipboard-files', b.saved);
+                    }
                 }
             } catch (_) {}
-        } else if (incomingFile) {
-            incomingFile.chunks.push(e.data);
+        } else {
+            if (incomingClipBatch && incomingClipBatch.cur) {
+                incomingClipBatch.cur.stream.write(Buffer.from(e.data));
+            } else if (incomingClipImg) {
+                incomingClipImg.chunks.push(e.data);
+            } else if (incomingFile) {
+                incomingFile.chunks.push(e.data);
+            }
         }
     };
 }
 
+let clipBusy = false;
 function startClipWatcher() {
     if (clipTimer) clearInterval(clipTimer);
     clipTimer = setInterval(async () => {
-        if (!cfg.clipboardSyncEnabled || !inputChannel || inputChannel.readyState !== 'open') return;
-        const txt = await ipcRenderer.invoke('svc-read-clipboard');
-        if (txt && txt !== lastClip && txt !== lastRemoteClip) {
-            lastClip = txt;
-            sendControl({ type: 'clipboard', text: txt });
+        if (clipBusy || !cfg.clipboardSyncEnabled || !inputChannel || inputChannel.readyState !== 'open') return;
+        clipBusy = true;
+        try {
+            const snap = await ipcRenderer.invoke('svc-read-clipboard-snapshot');
+            if (!snap || snap.kind === 'empty' || !snap.sig || snap.sig === lastClipSig || snap.sig === lastRemoteClipSig) return;
+            lastClipSig = snap.sig;
+            if (snap.kind === 'text') {
+                lastClip = snap.text;
+                sendControl({ type: 'clipboard', text: snap.text, sig: snap.sig });
+            } else if (snap.kind === 'image' && fileChannel && fileChannel.readyState === 'open') {
+                await sendClipboardImage(fileChannel, snap.pngBase64, snap.size, snap.sig);
+            } else if (snap.kind === 'files' && !snap.oversized && fileChannel && fileChannel.readyState === 'open') {
+                await sendClipboardFiles(fileChannel, snap.files, snap.totalSize, snap.sig);
+            }
+        } catch (_) {
+        } finally {
+            clipBusy = false;
         }
     }, 1200);
+}
+
+async function pollUacState(forceFrame = false) {
+    if (!inputChannel || inputChannel.readyState !== 'open') return;
+    try {
+        const st = await ipcRenderer.invoke('svc-uac-status');
+        if (!st) return;
+        if (st.active !== uacWasActive || forceFrame) {
+            uacWasActive = Boolean(st.active);
+            sendControl({ type: 'uac-status', active: Boolean(st.active), desktop: st.desktop, bridgeAvailable: Boolean(st.bridgeAvailable) });
+        }
+        if (st.active && st.bridgeAvailable && (forceFrame || Date.now() - uacLastFrameTs > 650)) {
+            uacLastFrameTs = Date.now();
+            const cap = await ipcRenderer.invoke('svc-uac-capture');
+            if (cap && cap.ok && cap.dataUrl) {
+                sendControl({ type: 'uac-frame', dataUrl: cap.dataUrl, ts: Date.now() });
+            }
+        }
+    } catch (_) {}
+}
+
+function startUacWatcher() {
+    if (uacPollTimer) clearInterval(uacPollTimer);
+    uacPollTimer = setInterval(() => { pollUacState(false); }, 700);
 }
 
 async function ensureRoomReady() {
@@ -325,7 +496,7 @@ async function connectService() {
             role: 'service',
             sharing: true,
             roomId: deviceId,
-            capabilities: ['host', 'os-input', 'multi-display', 'audio', 'volume', 'clipboard', 'file-transfer'],
+            capabilities: ['host', 'os-input', 'power-control', 'cursor-sync', 'multi-display', 'audio', 'volume', 'clipboard', 'file-transfer'],
             osVersion: `Windows (${navigator.platform})`,
             displays: displays.map((d) => ({ index: d.index, label: d.label, width: d.width, height: d.height }))
         });
@@ -509,5 +680,6 @@ hideBtn.addEventListener('click', () => ipcRenderer.send('svc-hide'));
     serverUrlInput.value = cfg.serverUrl;
     autoStartChk.checked = cfg.autoStart !== false;
     startClipWatcher();
+    startUacWatcher();
     await connectService();
 })();

@@ -65,15 +65,22 @@ app.get('/api/version', (req, res) => {
             changelog: "v1.1.2: Loud stereo media audio routing, remote Laptop Master Volume & Mute controls in drawer, and Phone playback boost."
         },
         desktop: {
-            version: "1.1.0",
-            downloadUrl: process.env.DESKTOP_EXE_URL || `${proto}://${host}/download/StreamLink-Host-Setup.exe`,
-            changelog: "Added QR pairing, multi-display switching, clipboard sync, ICE queue, and balanced low-latency streaming."
+            version: "1.2.0",
+            downloadUrl: process.env.DESKTOP_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Host-Setup.exe",
+            changelog: "Single remote cursor mode, 3-finger swipe focus recovery, 60 FPS balanced WebRTC, draggable edge-aware dropdown, universal clipboard sync, UAC bridge, and remote power controls."
+        },
+        windowsService: {
+            version: "1.2.0",
+            portableUrl: process.env.WIN_SVC_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service.exe",
+            setupUrl: process.env.WIN_SVC_SETUP_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service-Setup.exe",
+            downloadUrl: process.env.WIN_SVC_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service.exe",
+            changelog: "Auto-updating portable/NSIS service, Session-0 UAC Secure Desktop bridge, universal clipboard sync, 60 FPS balanced streaming, and remote power actions."
         },
         agent: {
-            versionCode: 1,
-            versionName: "1.0.0",
-            downloadUrl: process.env.ANDROID_AGENT_URL || `${proto}://${host}/download/streamlink-agent.apk`,
-            changelog: "Always-on Android Background Agent for Fleet auto-discovery and dead-screen USB provisioning."
+            versionCode: 4,
+            versionName: "1.2.0",
+            downloadUrl: process.env.ANDROID_AGENT_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/streamlink-agent.apk",
+            changelog: "Added background auto-updater (silent Shizuku pm install or tap-to-install notification) and Fleet reliability improvements."
         }
     });
 });

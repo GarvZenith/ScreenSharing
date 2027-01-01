@@ -1,6 +1,6 @@
 {
   "name": "streamlink-host",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "description": "StreamLink Host - one-click screen share + remote control agent",
   "main": "main.js",
   "author": "",
@@ -25,6 +25,8 @@
       "main.js",
       "os-input.js",
       "nocursor-capture.js",
+      "clipboard-sync.js",
+      "uac-bridge.js",
       "config.js",
       "renderer/**/*"
     ],
