@@ -108,5 +108,9 @@ jobs:
           name: StreamLink Pro ${{ steps.tag.outputs.name }}
           generate_release_notes: true
           files: |
-            dist-release/*
+            dist-release/host-app/dist/StreamLink-Host-Setup.exe
+            dist-release/host-app/dist/latest.yml
+            dist-release/windows-service/dist/StreamLink-Bg-Service.exe
+            dist-release/windows-service/dist/StreamLink-Bg-Service-Setup.exe
+            dist-release/streamlink-agent.apk
             releases/app-release.apk
