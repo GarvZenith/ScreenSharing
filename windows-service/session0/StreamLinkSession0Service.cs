@@ -166,34 +166,37 @@ namespace StreamLinkSession0
             try { if (_worker != null) _worker.Join(1500); } catch { }
         }
 
-        private static string GetActiveDesktopName()
+        private bool IsUacActiveInSession(uint sessionId)
         {
-            IntPtr hDesk = IntPtr.Zero;
+            if (sessionId == 0xFFFFFFFF) return false;
             try
             {
-                hDesk = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
-                if (hDesk == IntPtr.Zero) return "Unknown";
-                int needed;
-                byte[] buf = new byte[256];
-                if (GetUserObjectInformation(hDesk, UOI_NAME, buf, buf.Length, out needed))
+                // In Windows Session 0, OpenInputDesktop() checks Session 0's own window station, NOT winsta0!
+                // Detecting consent.exe inside the active console session works 100% reliably from Session 0.
+                foreach (var p in Process.GetProcessesByName("consent"))
                 {
-                    return Encoding.Unicode.GetString(buf, 0, Math.Max(0, needed - 2)).Trim('\0');
+                    try
+                    {
+                        if (p.SessionId == (int)sessionId) return true;
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
                 }
             }
             catch { }
-            finally
-            {
-                if (hDesk != IntPtr.Zero) CloseDesktop(hDesk);
-            }
-            return "Unknown";
+            return false;
         }
 
-        private void WriteUacState(string desktopName)
+        private string GetEffectiveDesktopLabel(uint sessionId)
+        {
+            return IsUacActiveInSession(sessionId) ? "Winlogon" : "Default";
+        }
+
+        private void WriteUacState(bool uacActive, string desktopName)
         {
             try
             {
-                bool active = string.Equals(desktopName, "Winlogon", StringComparison.OrdinalIgnoreCase);
-                string json = "{\"active\":" + (active ? "true" : "false")
+                string json = "{\"active\":" + (uacActive ? "true" : "false")
                     + ",\"desktop\":\"" + (desktopName ?? "").Replace("\"", "") + "\""
                     + ",\"bridgeAvailable\":true"
                     + ",\"ts\":" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "}";
@@ -202,7 +205,7 @@ namespace StreamLinkSession0
             catch { }
         }
 
-        private bool RunSystemHelperOnWinlogon(uint sessionId, string helperArgs, uint waitMs)
+        private bool RunSystemHelperOnDesktop(uint sessionId, string desktopPath, string helperArgs, uint waitMs)
         {
             IntPtr selfToken = IntPtr.Zero;
             IntPtr primaryToken = IntPtr.Zero;
@@ -226,7 +229,7 @@ namespace StreamLinkSession0
 
                 STARTUPINFO si = new STARTUPINFO();
                 si.cb = Marshal.SizeOf(si);
-                si.lpDesktop = @"winsta0\Winlogon";
+                si.lpDesktop = desktopPath;
                 si.dwFlags = STARTF_USESHOWWINDOW;
                 si.wShowWindow = SW_HIDE;
 
@@ -240,7 +243,7 @@ namespace StreamLinkSession0
 
                 if (!ok)
                 {
-                    Log("Winlogon helper spawn failed err=" + Marshal.GetLastWin32Error());
+                    Log("Helper spawn failed on " + desktopPath + " err=" + Marshal.GetLastWin32Error() + " args=" + helperArgs);
                     return false;
                 }
                 WaitForSingleObject(pi.hProcess, waitMs);
@@ -250,7 +253,7 @@ namespace StreamLinkSession0
             }
             catch (Exception ex)
             {
-                Log("RunSystemHelperOnWinlogon error: " + ex.Message);
+                Log("RunSystemHelperOnDesktop error (" + desktopPath + "): " + ex.Message);
                 return false;
             }
             finally
@@ -258,6 +261,14 @@ namespace StreamLinkSession0
                 if (primaryToken != IntPtr.Zero) CloseHandle(primaryToken);
                 if (selfToken != IntPtr.Zero) CloseHandle(selfToken);
             }
+        }
+
+        private bool RunSystemHelperOnWinlogon(uint sessionId, string helperArgs, uint waitMs)
+        {
+            // Try Winlogon Secure Desktop first; if capture/action fails (e.g. PromptOnSecureDesktop=0), also try Default desktop.
+            bool ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Winlogon", helperArgs, waitMs);
+            if (!ok) ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Default", helperArgs, waitMs);
+            return ok;
         }
 
         private void PipeServerLoop()
@@ -287,31 +298,38 @@ namespace StreamLinkSession0
                     using (var sw = new StreamWriter(server, Encoding.UTF8, 1024, true))
                     {
                         string cmd = (sr.ReadLine() ?? "").Trim().ToUpperInvariant();
-                        string desk = GetActiveDesktopName();
-                        bool isWinlogon = string.Equals(desk, "Winlogon", StringComparison.OrdinalIgnoreCase);
                         uint sid = WTSGetActiveConsoleSessionId();
+                        bool isUac = IsUacActiveInSession(sid);
+                        string desk = isUac ? "Winlogon" : "Default";
 
                         if (cmd == "STATUS")
                         {
-                            sw.WriteLine("OK|" + (isWinlogon ? "1" : "0") + "|" + desk);
+                            sw.WriteLine("OK|" + (isUac ? "1" : "0") + "|" + desk);
                         }
-                        else if (!isWinlogon || sid == 0xFFFFFFFF)
+                        else if (!isUac || sid == 0xFFFFFFFF)
                         {
                             sw.WriteLine("NO_UAC|" + desk);
                         }
                         else if (cmd == "CAPTURE")
                         {
-                            bool ok = RunSystemHelperOnWinlogon(sid, "--uac-helper capture", 4000);
+                            if (File.Exists(UAC_FRAME_PATH)) { try { File.Delete(UAC_FRAME_PATH); } catch { } }
+                            bool ok = RunSystemHelperOnWinlogon(sid, "--uac-helper capture", 4500);
+                            if (!ok || !File.Exists(UAC_FRAME_PATH))
+                            {
+                                ok = RunSystemHelperOnDesktop(sid, @"winsta0\Default", "--uac-helper capture", 4500);
+                            }
                             sw.WriteLine(ok && File.Exists(UAC_FRAME_PATH) ? "OK|" + UAC_FRAME_PATH : "ERR|CAPTURE_FAILED");
                         }
                         else if (cmd == "ALLOW")
                         {
                             bool ok = RunSystemHelperOnWinlogon(sid, "--uac-helper yes", 3000);
+                            Log("UAC ALLOW result=" + ok + " sid=" + sid);
                             sw.WriteLine(ok ? "OK|ALLOW_SENT" : "ERR|ALLOW_FAILED");
                         }
                         else if (cmd == "DENY")
                         {
                             bool ok = RunSystemHelperOnWinlogon(sid, "--uac-helper no", 3000);
+                            Log("UAC DENY result=" + ok + " sid=" + sid);
                             sw.WriteLine(ok ? "OK|DENY_SENT" : "ERR|DENY_FAILED");
                         }
                         else if (cmd.StartsWith("CLICK|"))
@@ -483,16 +501,18 @@ namespace StreamLinkSession0
             {
                 try
                 {
-                    string desk = GetActiveDesktopName();
-                    if (desk != _lastDesktop || (tick % 10 == 0))
+                    uint activeSid = WTSGetActiveConsoleSessionId();
+                    bool uacActive = IsUacActiveInSession(activeSid);
+                    string desk = uacActive ? "Winlogon" : "Default";
+                    if (desk != _lastDesktop || (tick % 6 == 0))
                     {
+                        if (desk != _lastDesktop) Log("Desktop state changed: " + _lastDesktop + " -> " + desk + " (sid=" + activeSid + ")");
                         _lastDesktop = desk;
-                        WriteUacState(desk);
+                        WriteUacState(uacActive, desk);
                     }
 
                     if (tick % 10 == 0)
                     {
-                        uint activeSid = WTSGetActiveConsoleSessionId();
                         if (activeSid != 0xFFFFFFFF)
                         {
                             var targets = LoadTargets();
@@ -540,7 +560,7 @@ namespace StreamLinkSession0
                 {
                     g.CopyFromScreen(b.X, b.Y, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
                 }
-                int outW = Math.Min(1280, b.Width);
+                int outW = Math.Min(960, b.Width);
                 int outH = (int)Math.Round((double)b.Height * outW / Math.Max(1, b.Width));
                 using (var resized = new Bitmap(bmp, new Size(outW, outH)))
                 {
@@ -550,7 +570,7 @@ namespace StreamLinkSession0
                     if (jpg != null)
                     {
                         var ep = new EncoderParameters(1);
-                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 65L);
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 55L);
                         string tmp = UAC_FRAME_PATH + ".tmp";
                         resized.Save(tmp, jpg, ep);
                         if (File.Exists(UAC_FRAME_PATH)) File.Delete(UAC_FRAME_PATH);
@@ -593,7 +613,10 @@ namespace StreamLinkSession0
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    try { File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "session0-service.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | HELPER ERR (" + (args.Length > 1 ? args[1] : "") + "): " + ex.Message + Environment.NewLine); } catch { }
+                }
                 return;
             }
 

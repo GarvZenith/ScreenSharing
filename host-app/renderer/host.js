@@ -1135,6 +1135,26 @@ function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
                 }
                 return;
             }
+            if (msg.type === 'uac-frame-chunk' && msg.id && typeof msg.idx === 'number' && typeof msg.total === 'number') {
+                if (!window._uacChunks || window._uacChunks.id !== msg.id) {
+                    window._uacChunks = { id: msg.id, parts: new Array(msg.total), got: 0, total: msg.total };
+                }
+                if (!window._uacChunks.parts[msg.idx]) {
+                    window._uacChunks.parts[msg.idx] = msg.data;
+                    window._uacChunks.got++;
+                }
+                if (window._uacChunks.got >= window._uacChunks.total) {
+                    const dataUrl = window._uacChunks.parts.join('');
+                    window._uacChunks = null;
+                    if (!uacUserHidden && uacOverlay) {
+                        uacOverlay.classList.add('open');
+                        setLocalCursorHidden(false);
+                        syncKeyboardCaptureState();
+                    }
+                    if (uacFrameImg) uacFrameImg.src = dataUrl;
+                }
+                return;
+            }
             if (msg.type === 'uac-frame' && msg.dataUrl) {
                 if (!uacUserHidden && uacOverlay) {
                     uacOverlay.classList.add('open');
@@ -2048,8 +2068,18 @@ function startClipboardWatcher() {
     }, 1200);
 }
 
+function sendHostUacFrameChunked(dataUrl) {
+    const CHUNK = 32 * 1024;
+    const id = Date.now().toString(36);
+    const total = Math.ceil(dataUrl.length / CHUNK);
+    for (let i = 0; i < total; i++) {
+        sendControlMessage({ type: 'uac-frame-chunk', id, idx: i, total, data: dataUrl.slice(i * CHUNK, (i + 1) * CHUNK) });
+    }
+}
+
 async function pollHostUacState(forceFrame = false) {
-    if (!inputChannel || inputChannel.readyState !== 'open') return;
+    const canSend = (inputChannel && inputChannel.readyState === 'open') || (hostSocket && hostSocket.connected && activeViewerId);
+    if (!canSend) return;
     try {
         const st = await ipcRenderer.invoke('uac-status');
         if (!st) return;
@@ -2061,7 +2091,7 @@ async function pollHostUacState(forceFrame = false) {
             hostUacLastFrameTs = Date.now();
             const cap = await ipcRenderer.invoke('uac-capture');
             if (cap && cap.ok && cap.dataUrl) {
-                sendControlMessage({ type: 'uac-frame', dataUrl: cap.dataUrl, ts: Date.now() });
+                sendHostUacFrameChunked(cap.dataUrl);
             }
         }
     } catch (_) {}

@@ -431,8 +431,18 @@ function startClipWatcher() {
     }, 1200);
 }
 
+function sendUacFrameChunked(dataUrl) {
+    const CHUNK = 32 * 1024;
+    const id = Date.now().toString(36);
+    const total = Math.ceil(dataUrl.length / CHUNK);
+    for (let i = 0; i < total; i++) {
+        sendControl({ type: 'uac-frame-chunk', id, idx: i, total, data: dataUrl.slice(i * CHUNK, (i + 1) * CHUNK) });
+    }
+}
+
 async function pollUacState(forceFrame = false) {
-    if (!inputChannel || inputChannel.readyState !== 'open') return;
+    const canSend = (inputChannel && inputChannel.readyState === 'open') || (socket && socket.connected && activeViewerId);
+    if (!canSend) return;
     try {
         const st = await ipcRenderer.invoke('svc-uac-status');
         if (!st) return;
@@ -444,7 +454,7 @@ async function pollUacState(forceFrame = false) {
             uacLastFrameTs = Date.now();
             const cap = await ipcRenderer.invoke('svc-uac-capture');
             if (cap && cap.ok && cap.dataUrl) {
-                sendControl({ type: 'uac-frame', dataUrl: cap.dataUrl, ts: Date.now() });
+                sendUacFrameChunked(cap.dataUrl);
             }
         }
     } catch (_) {}
