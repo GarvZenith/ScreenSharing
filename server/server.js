@@ -65,12 +65,12 @@ app.get('/api/version', (req, res) => {
             changelog: "v1.1.2: Loud stereo media audio routing, remote Laptop Master Volume & Mute controls in drawer, and Phone playback boost."
         },
         desktop: {
-            version: "1.2.1",
+            version: "1.2.2",
             downloadUrl: process.env.DESKTOP_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Host-Setup.exe",
             changelog: "Single remote cursor mode, 3-finger swipe focus recovery, 60 FPS balanced WebRTC, draggable edge-aware dropdown, universal clipboard sync, UAC bridge, and remote power controls."
         },
         windowsService: {
-            version: "1.2.1",
+            version: "1.2.2",
             portableUrl: process.env.WIN_SVC_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service.exe",
             setupUrl: process.env.WIN_SVC_SETUP_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service-Setup.exe",
             downloadUrl: process.env.WIN_SVC_EXE_URL || "https://github.com/GarvZenith/ScreenSharing/releases/latest/download/StreamLink-Bg-Service.exe",

@@ -41,6 +41,17 @@ namespace StreamLinkSession0
         [DllImport("advapi32.dll", SetLastError = true)]
         static extern bool SetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, ref uint tokenInformation, int tokenInformationLength);
 
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool GetTokenInformation(
+            IntPtr tokenHandle, int tokenInformationClass,
+            IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct TOKEN_LINKED_TOKEN
+        {
+            public IntPtr LinkedToken;
+        }
+
         [DllImport("userenv.dll", SetLastError = true)]
         static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
 
@@ -108,6 +119,9 @@ namespace StreamLinkSession0
         const int SecurityImpersonation = 2;
         const int TokenPrimary = 1;
         const int TokenSessionId = 12;
+        const int TokenElevationType = 18;
+        const int TokenLinkedToken = 19;
+        const int TokenElevationTypeLimited = 3;
         const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
         const uint CREATE_NO_WINDOW = 0x08000000;
         const int STARTF_USESHOWWINDOW = 0x00000001;
@@ -419,19 +433,79 @@ namespace StreamLinkSession0
             return list;
         }
 
-        private bool IsProcessRunningInSession(string procName, int sessionId)
+        private bool IsProcessRunningInSession(TargetSpec spec, int sessionId)
         {
+            string[] names = new[] { spec.ProcessName, Path.GetFileNameWithoutExtension(spec.ExePath) };
+            foreach (string name in names)
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(name))
+                    {
+                        try { if (p.SessionId == sessionId) return true; }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private IntPtr GetElevatedPrimaryTokenIfAvailable(IntPtr userToken, out bool isElevated)
+        {
+            isElevated = false;
+            IntPtr elevBuf = Marshal.AllocHGlobal(sizeof(int));
+            IntPtr linkedBuf = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(TOKEN_LINKED_TOKEN)));
+            IntPtr linkedHandle = IntPtr.Zero;
+            IntPtr primaryToken = IntPtr.Zero;
             try
             {
-                foreach (var p in Process.GetProcessesByName(procName))
+                int retLen;
+                if (GetTokenInformation(userToken, TokenElevationType, elevBuf, sizeof(int), out retLen))
                 {
-                    try { if (p.SessionId == sessionId) return true; }
-                    catch { }
-                    finally { p.Dispose(); }
+                    int elevType = Marshal.ReadInt32(elevBuf);
+                    if (elevType == TokenElevationTypeLimited)
+                    {
+                        if (GetTokenInformation(userToken, TokenLinkedToken, linkedBuf, Marshal.SizeOf(typeof(TOKEN_LINKED_TOKEN)), out retLen))
+                        {
+                            TOKEN_LINKED_TOKEN lt = (TOKEN_LINKED_TOKEN)Marshal.PtrToStructure(linkedBuf, typeof(TOKEN_LINKED_TOKEN));
+                            linkedHandle = lt.LinkedToken;
+                            if (linkedHandle != IntPtr.Zero &&
+                                DuplicateTokenEx(linkedHandle, MAXIMUM_ALLOWED, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out primaryToken))
+                            {
+                                isElevated = true;
+                                return primaryToken;
+                            }
+                        }
+                        else
+                        {
+                            Log("GetTokenInformation(TokenLinkedToken) failed err=" + Marshal.GetLastWin32Error());
+                        }
+                    }
+                    else if (elevType == 2) // TokenElevationTypeFull
+                    {
+                        isElevated = true;
+                    }
                 }
             }
-            catch { }
-            return false;
+            catch (Exception ex)
+            {
+                Log("GetElevatedPrimaryToken error: " + ex.Message);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(elevBuf);
+                Marshal.FreeHGlobal(linkedBuf);
+                if (linkedHandle != IntPtr.Zero) CloseHandle(linkedHandle);
+            }
+
+            if (DuplicateTokenEx(userToken, MAXIMUM_ALLOWED, IntPtr.Zero, SecurityIdentification, TokenPrimary, out primaryToken))
+            {
+                return primaryToken;
+            }
+            return IntPtr.Zero;
         }
 
         private void LaunchInSession(uint sessionId, string exePath, string args)
@@ -446,7 +520,9 @@ namespace StreamLinkSession0
                     Log("WTSQueryUserToken failed err=" + Marshal.GetLastWin32Error());
                     return;
                 }
-                if (!DuplicateTokenEx(userToken, MAXIMUM_ALLOWED, IntPtr.Zero, SecurityIdentification, TokenPrimary, out primaryToken))
+                bool isElevated;
+                primaryToken = GetElevatedPrimaryTokenIfAvailable(userToken, out isElevated);
+                if (primaryToken == IntPtr.Zero)
                 {
                     Log("DuplicateTokenEx failed err=" + Marshal.GetLastWin32Error());
                     return;
@@ -473,7 +549,7 @@ namespace StreamLinkSession0
 
                 if (ok)
                 {
-                    Log("Launched PID=" + pi.dwProcessId + " in Session " + sessionId + ": " + cmdLine);
+                    Log("Launched PID=" + pi.dwProcessId + " in Session " + sessionId + " (elevated=" + isElevated + "): " + cmdLine);
                     CloseHandle(pi.hProcess);
                     CloseHandle(pi.hThread);
                 }
@@ -518,7 +594,7 @@ namespace StreamLinkSession0
                             var targets = LoadTargets();
                             foreach (var t in targets)
                             {
-                                if (!IsProcessRunningInSession(t.ProcessName, (int)activeSid))
+                                if (!IsProcessRunningInSession(t, (int)activeSid))
                                 {
                                     LaunchInSession(activeSid, t.ExePath, t.Args);
                                 }
