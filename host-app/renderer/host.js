@@ -189,6 +189,7 @@ let viewerControlBlocked = false;
 let viewerActiveLabel = '';
 let viewerPlatform = '';
 let viewerLastAckTs = 0;
+let viewerRemoteSysBridge = false;
 let viewerLastSentMoveTs = 0;
 let viewerLastMovePerfTs = 0;
 let viewerLastTransport = 'idle';
@@ -406,10 +407,11 @@ function updateViewerTransportBadge() {
     }
     const chOpen = viewerInputCh && viewerInputCh.readyState === 'open';
     const ackFresh = viewerLastAckTs > 0 && (Date.now() - viewerLastAckTs < 4000);
+    const sysTag = viewerRemoteSysBridge ? ' • SYS' : (ackFresh ? ' • Live' : '');
     if (chOpen) {
-        setViewerInputBadge(ackFresh ? 'Input: DC • Live' : 'Input: DC', 'ok');
+        setViewerInputBadge(`Input: DC${sysTag}`, 'ok');
     } else if (viewerSocket && viewerSocket.connected && viewerRoomId) {
-        setViewerInputBadge(ackFresh ? 'Input: Relay • Live' : 'Input: Relay', 'warn');
+        setViewerInputBadge(`Input: Relay${sysTag}`, 'warn');
     } else {
         setViewerInputBadge('Input: Offline', 'err');
     }
@@ -967,6 +969,7 @@ function teardownViewer(statusText = 'Ready • Session Ended', state = 'ready')
     viewerActiveLabel = '';
     viewerPlatform = '';
     viewerLastAckTs = 0;
+    viewerRemoteSysBridge = false;
     viewerRemoteCursor = null;
     viewerPendingMove = null;
     viewerDragging = false;
@@ -1061,6 +1064,7 @@ function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
             if (msg.type === 'host-info') {
                 viewerPlatform = String(msg.platform || '').toLowerCase();
                 if (msg.deviceName) viewerActiveLabel = msg.deviceName;
+                if (typeof msg.systemBridge === 'boolean') viewerRemoteSysBridge = msg.systemBridge;
                 if (viewerPlatform === 'android') {
                     viewerTouchMode = true;
                     vToggleTouchBtn.textContent = 'Mode: Touch';
@@ -1085,6 +1089,7 @@ function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
             }
             if (msg.type === 'input-ack') {
                 viewerLastAckTs = Date.now();
+                if (typeof msg.systemBridge === 'boolean') viewerRemoteSysBridge = msg.systemBridge;
                 if (typeof msg.xPercent === 'number' && typeof msg.yPercent === 'number') {
                     viewerRemoteCursor = { xPercent: msg.xPercent, yPercent: msg.yPercent, ts: Date.now() };
                 }
@@ -1180,6 +1185,8 @@ function startIntegratedViewer(targetRoomCode, quality = '1080p', label = '') {
                 viewerInputCh.onopen = () => {
                     updateViewerTransportBadge();
                     sendViewerInput({ type: 'request-host-info' });
+                    // Wake up Windows cursor overlay immediately so cursor is visible without touching remote touchpad
+                    sendViewerInput({ type: 'cursor-visibility', visible: true });
                     startViewerClipboardWatcher();
                 };
                 viewerInputCh.onclose = () => updateViewerTransportBadge();
@@ -1594,10 +1601,10 @@ async function refreshDisplays() {
 
 async function captureScreen(maxW = 1920, maxH = 1080, fps = 60) {
     const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: fps, max: 60 }, cursor: 'always', width: { max: maxW }, height: { max: maxH } },
+        video: { frameRate: { ideal: 30, max: 60 }, cursor: 'always', width: { max: maxW }, height: { max: maxH } },
         audio: hostConfig.audioEnabled
     });
-    stream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
     return stream;
 }
 
@@ -1665,7 +1672,8 @@ async function sendHostInfo() {
         deviceName: hostConfig.deviceName,
         controlAvailable: Boolean(health && health.enabled !== false),
         psAlive: Boolean(health && health.psAlive),
-        capabilities: ['os-input', 'power-control', 'cursor-sync', 'multi-display', 'audio', 'volume', 'clipboard'],
+        systemBridge: Boolean(health && health.systemBridge),
+        capabilities: ['os-input', 'power-control', 'cursor-sync', 'uac-bridge', 'multi-display', 'audio', 'volume', 'clipboard'],
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
@@ -1703,17 +1711,18 @@ async function applyVideoParameters(quality = '1080p', options = {}) {
     if (!hostPc) return;
     const vs = hostPc.getSenders().find((s) => s.track && s.track.kind === 'video');
     if (!vs) return;
-    let maxBitrate = currentOfferQuality === 'low-latency' ? 2_500_000 : (currentOfferQuality === '720p' ? 5_500_000 : 8_000_000);
-    let minBitrate = currentOfferQuality === 'low-latency' ? 600_000 : 1_200_000;
-    if (currentOfferOptions && currentOfferOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
+    let maxBitrate = currentOfferQuality === 'low-latency' ? 3_500_000 : (currentOfferQuality === '720p' ? 8_000_000 : 12_000_000);
+    let minBitrate = currentOfferQuality === 'low-latency' ? 800_000 : (currentOfferQuality === '720p' ? 1_800_000 : 2_500_000);
+    if (currentOfferOptions && currentOfferOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 12_000_000);
     try {
+        if (vs.track) vs.track.contentHint = currentOfferQuality === 'low-latency' ? 'motion' : 'detail';
         const p = vs.getParameters();
-        p.degradationPreference = 'balanced';
+        p.degradationPreference = currentOfferQuality === 'low-latency' ? 'balanced' : 'maintain-resolution';
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
         p.encodings[0].scaleResolutionDownBy = 1.0;
-        p.encodings[0].minBitrate = Math.min(minBitrate, 600_000);
+        p.encodings[0].minBitrate = minBitrate;
         p.encodings[0].maxBitrate = maxBitrate;
-        p.encodings[0].maxFramerate = Math.max(activeCaptureFps, 45);
+        p.encodings[0].maxFramerate = Math.max(activeCaptureFps, 30);
         await vs.setParameters(p);
     } catch (_) {}
 }
@@ -2107,6 +2116,7 @@ async function handleIncomingControlMessage(msg) {
     if (msg.type === 'keepalive') return;
     if (msg.type === 'cursor-visibility') {
         wantCursorHidden = !msg.visible;
+        if (msg.visible) ipcRenderer.send('inject', { type: 'cursor-visibility', visible: true });
         await applyHostVideoSource();
         return;
     }
@@ -2180,15 +2190,17 @@ async function connectSocket() {
         } catch (_) {}
     }
 
-    setStatus('Waking server...', 'ready');
-    await warmUpAndLoadTurn(hostConfig.serverUrl);
+    setStatus('Connecting...', 'ready');
+    // Connect immediately without blocking on /health or /api/turn so Fleet shows Online right after boot!
+    warmUpAndLoadTurn(hostConfig.serverUrl).catch(() => {});
 
     hostSocket = io(hostConfig.serverUrl, {
         transports: ['polling', 'websocket'],
         timeout: 45000,
         reconnection: true,
         reconnectionAttempts: Infinity,
-        reconnectionDelay: 1500
+        reconnectionDelay: 500,
+        reconnectionDelayMax: 2500
     });
 
     function ensureHostRoom() {

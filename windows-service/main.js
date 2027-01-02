@@ -189,7 +189,8 @@ ipcMain.handle('svc-get-volume', () => osInput.getVolume());
 ipcMain.handle('svc-get-input-health', () => ({
     enabled: Boolean(osInput.enabled),
     psAlive: osInput.isAlive(),
-    psReady: Boolean(osInput.psReady)
+    psReady: Boolean(osInput.psReady),
+    systemBridge: osInput.isSystemBridgeConnected()
 }));
 ipcMain.handle('svc-system-power', async (_e, payload) => {
     if (!osInput.enabled) return { ok: false, error: 'Remote control is disabled.' };
@@ -211,9 +212,9 @@ ipcMain.on('svc-inject', (_e, eventData) => {
     if (!eventData || !osInput.enabled) return;
     osInput.handleEvent(eventData);
     const t = eventData.type;
-    if (workerWin && !workerWin.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove')) {
+    if (workerWin && !workerWin.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove' || t === 'keydown' || t === 'text' || t === 'key_combo')) {
         const now = Date.now();
-        if (t !== 'mousemove' && t !== 'touchmove' || now - svcLastAckTs > 200) {
+        if ((t !== 'mousemove' && t !== 'touchmove') || now - svcLastAckTs > 200) {
             svcLastAckTs = now;
             try {
                 workerWin.webContents.send('svc-input-injected', {
@@ -221,6 +222,7 @@ ipcMain.on('svc-inject', (_e, eventData) => {
                     xPercent: eventData.xPercent,
                     yPercent: eventData.yPercent,
                     psAlive: osInput.isAlive(),
+                    systemBridge: osInput.isSystemBridgeConnected(),
                     ts: now
                 });
             } catch (_) {}
@@ -305,9 +307,10 @@ if (!gotLock) {
         };
         // Apply auto-start by default on first run
         const cfg = loadConfig();
-        if (cfg.autoStart && app.isPackaged) {
+        const session0Installed = fs.existsSync('C:\\ProgramData\\StreamLink\\Session0Service\\StreamLinkSession0Service.exe');
+        if (app.isPackaged) {
             const launchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
-            try { app.setLoginItemSettings({ openAtLogin: true, path: launchExe, args: ['--service'] }); } catch (_) {}
+            try { app.setLoginItemSettings({ openAtLogin: Boolean(cfg.autoStart && !session0Installed), path: launchExe, args: ['--service'] }); } catch (_) {}
         }
 
         session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {

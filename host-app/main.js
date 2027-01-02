@@ -497,7 +497,8 @@ ipcMain.handle('get-system-volume', () => osInput.getVolume());
 ipcMain.handle('get-input-health', () => ({
     enabled: Boolean(osInput.enabled),
     psAlive: osInput.isAlive(),
-    psReady: Boolean(osInput.psReady)
+    psReady: Boolean(osInput.psReady),
+    systemBridge: osInput.isSystemBridgeConnected()
 }));
 
 ipcMain.handle('exit-fullscreen', () => {
@@ -540,9 +541,9 @@ ipcMain.on('inject', (_event, eventData) => {
     if (!eventData || !osInput.enabled) return;
     osInput.handleEvent(eventData);
     const t = eventData.type;
-    if (win && !win.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove')) {
+    if (win && !win.isDestroyed() && (t === 'mousedown' || t === 'touchstart' || t === 'click' || t === 'mousemove' || t === 'touchmove' || t === 'keydown' || t === 'text' || t === 'key_combo')) {
         const now = Date.now();
-        if (t !== 'mousemove' && t !== 'touchmove' || now - lastInjectAckTs > 200) {
+        if ((t !== 'mousemove' && t !== 'touchmove') || now - lastInjectAckTs > 200) {
             lastInjectAckTs = now;
             try {
                 win.webContents.send('input-injected', {
@@ -550,6 +551,7 @@ ipcMain.on('inject', (_event, eventData) => {
                     xPercent: eventData.xPercent,
                     yPercent: eventData.yPercent,
                     psAlive: osInput.isAlive(),
+                    systemBridge: osInput.isSystemBridgeConnected(),
                     ts: now
                 });
             } catch (_) {}
@@ -596,7 +598,8 @@ if (!gotLock) {
     });
 
     app.whenReady().then(() => {
-        try { app.setLoginItemSettings({ openAtLogin: true, args: ['--background'] }); } catch (e) {}
+        const session0Installed = fs.existsSync('C:\\ProgramData\\StreamLink\\Session0Service\\StreamLinkSession0Service.exe');
+        try { app.setLoginItemSettings({ openAtLogin: !session0Installed, args: ['--background'] }); } catch (e) {}
         try { appBlockerId = powerSaveBlocker.start('prevent-app-suspension'); } catch (e) {}
         osInput.showCursor();
 

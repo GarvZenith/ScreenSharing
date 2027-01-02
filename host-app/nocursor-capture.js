@@ -98,7 +98,7 @@ function startNoCursorCapture({ baseDir, bounds, fps = 30, onError }) {
  * Adds WebRTC bandwidth hints to video & Opus audio SDP so screen text stays crisp
  * and desktop stereo audio plays loud and clear instead of low-bitrate mono voice.
  */
-function tuneSdpForScreenShare(sdp, minKbps = 1500, startKbps = 4000, maxKbps = 8000) {
+function tuneSdpForScreenShare(sdp, minKbps = 2500, startKbps = 5000, maxKbps = 12000) {
     if (!sdp || typeof sdp !== 'string') return sdp;
     const lines = sdp.split(/\r\n/);
     let mediaKind = '';

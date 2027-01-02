@@ -1,4 +1,8 @@
 const { spawn } = require('child_process');
+const net = require('net');
+
+const INPUT_PIPE_PATH = '\\\\.\\pipe\\StreamLinkInputBridge';
+const SYS_PIPE_CMDS = new Set(['bounds', 'move', 'rel', 'click', 'dblclick', 'down', 'up', 'scroll', 'kd', 'ku', 'txt', 'showcursor', 'getpos']);
 
 // Map non-printable browser/mobile keys to Windows SendKeys tokens
 const KEY_MAP = {
@@ -92,6 +96,11 @@ class OSInputController {
         this.psStarting = false;
         this._pendingLines = [];
         this._noSpawn = Boolean(options.noSpawn);
+        this._destroyed = false;
+        this.sysPipe = null;
+        this.sysPipeConnected = false;
+        this._sysPipeBuf = '';
+        this._sysPipeRetryTimer = null;
         this.displayBounds = null; // { x, y, width, height } in physical pixels
         this.enabled = true;
         this.lastVolume = { volume: 50, muted: false };
@@ -101,12 +110,67 @@ class OSInputController {
         this.onInputError = null;
         this._lastRespawnTs = 0;
         if (process.platform === 'win32' && !this._noSpawn) {
+            this.initSystemPipe();
             this.initPowerShell();
         }
     }
 
+    isSystemBridgeConnected() {
+        return Boolean(this.sysPipe && this.sysPipeConnected && !this.sysPipe.destroyed);
+    }
+
+    initSystemPipe() {
+        if (this._noSpawn || this._destroyed || process.platform !== 'win32') return;
+        if (this.sysPipe && !this.sysPipe.destroyed) return;
+        try {
+            const sock = net.createConnection(INPUT_PIPE_PATH);
+            this.sysPipe = sock;
+            sock.setNoDelay(true);
+            sock.on('connect', () => {
+                this.sysPipeConnected = true;
+                this._sysPipeBuf = '';
+                if (this.displayBounds) {
+                    try { sock.write(`bounds;${this.displayBounds.x};${this.displayBounds.y};${this.displayBounds.width};${this.displayBounds.height}\n`); } catch (_) {}
+                }
+                console.log('[OSInput] Connected to SYSTEM Input Bridge (zero UIPI freeze).');
+            });
+            sock.on('data', (chunk) => {
+                this._sysPipeBuf += chunk.toString('utf8');
+                let nl;
+                while ((nl = this._sysPipeBuf.indexOf('\n')) >= 0) {
+                    const line = this._sysPipeBuf.slice(0, nl).trim();
+                    this._sysPipeBuf = this._sysPipeBuf.slice(nl + 1);
+                    if (line.startsWith('POS;')) {
+                        const seg = line.split(';');
+                        const xPercent = parseFloat(seg[1]);
+                        const yPercent = parseFloat(seg[2]);
+                        if (isFinite(xPercent) && isFinite(yPercent)) {
+                            this.lastCursorPos = { xPercent, yPercent, ts: Date.now() };
+                            if (typeof this.onCursorPos === 'function') this.onCursorPos(this.lastCursorPos);
+                        }
+                    }
+                }
+            });
+            const scheduleRetry = () => {
+                this.sysPipeConnected = false;
+                if (this.sysPipe === sock) this.sysPipe = null;
+                if (!this._noSpawn && !this._destroyed && !this._sysPipeRetryTimer) {
+                    this._sysPipeRetryTimer = setTimeout(() => {
+                        this._sysPipeRetryTimer = null;
+                        this.initSystemPipe();
+                    }, 2000);
+                }
+            };
+            sock.on('error', scheduleRetry);
+            sock.on('close', scheduleRetry);
+        } catch (_) {
+            this.sysPipeConnected = false;
+            this.sysPipe = null;
+        }
+    }
+
     isAlive() {
-        return Boolean(this.ps && !this.ps.killed && this.ps.stdin && this.ps.stdin.writable);
+        return this.isSystemBridgeConnected() || Boolean(this.ps && !this.ps.killed && this.ps.stdin && this.ps.stdin.writable);
     }
 
     setEnabled(flag) {
@@ -527,7 +591,17 @@ while ($true) {
     }
 
     _write(line) {
-        if (!this._noSpawn && process.platform === 'win32' && !this.isAlive() && !this.psStarting) {
+        const cmd = String(line || '').split(';', 1)[0];
+        // Fast path: route input commands straight through SYSTEM-integrity Session-0 Input Bridge (works in ALL Admin windows!)
+        if (!this._noSpawn && this.isSystemBridgeConnected() && SYS_PIPE_CMDS.has(cmd)) {
+            try {
+                this.sysPipe.write(line + '\n');
+                return;
+            } catch (_) {
+                this.sysPipeConnected = false;
+            }
+        }
+        if (!this._noSpawn && process.platform === 'win32' && !this.ps && !this.psStarting) {
             const now = Date.now();
             if (now - this._lastRespawnTs > 1500) {
                 this._lastRespawnTs = now;
@@ -549,7 +623,10 @@ while ($true) {
     }
 
     destroy() {
+        this._destroyed = true;
         try {
+            if (this._sysPipeRetryTimer) { clearTimeout(this._sysPipeRetryTimer); this._sysPipeRetryTimer = null; }
+            if (this.sysPipe) { try { this.sysPipe.destroy(); } catch (_) {} this.sysPipe = null; this.sysPipeConnected = false; }
             if (this.ps) {
                 try { this.ps.stdin.end(); } catch (_) {}
                 try { this.ps.kill(); } catch (_) {}

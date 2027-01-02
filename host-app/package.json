@@ -1,6 +1,6 @@
 {
   "name": "streamlink-host",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "StreamLink Host - one-click screen share + remote control agent",
   "main": "main.js",
   "author": "",

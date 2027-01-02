@@ -80,14 +80,14 @@ async function captureDesktop(maxW = 1920, maxH = 1080, fps = 60) {
     await refreshDisplays();
     const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-            frameRate: { ideal: fps, max: 60 },
+            frameRate: { ideal: 30, max: 60 },
             cursor: 'always',
             width: { max: maxW },
             height: { max: maxH }
         },
         audio: cfg.audioEnabled !== false
     });
-    stream.getVideoTracks().forEach((t) => { t.contentHint = 'motion'; });
+    stream.getVideoTracks().forEach((t) => { t.contentHint = 'detail'; });
     return stream;
 }
 
@@ -112,7 +112,8 @@ async function sendHostInfo() {
         deviceName: cfg.deviceName,
         controlAvailable: Boolean(health && health.enabled !== false),
         psAlive: Boolean(health && health.psAlive),
-        capabilities: ['os-input', 'power-control', 'cursor-sync', 'multi-display', 'audio', 'volume', 'clipboard'],
+        systemBridge: Boolean(health && health.systemBridge),
+        capabilities: ['os-input', 'power-control', 'cursor-sync', 'uac-bridge', 'multi-display', 'audio', 'volume', 'clipboard'],
         activeDisplayIndex: activeDisplay ? activeDisplay.index : 0,
         width: activeDisplay ? activeDisplay.width : 1920,
         height: activeDisplay ? activeDisplay.height : 1080,
@@ -205,17 +206,18 @@ async function applyVideoParams(quality = '1080p', options = {}) {
     if (!peerConnection) return;
     const vs = peerConnection.getSenders().find((s) => s.track && s.track.kind === 'video');
     if (!vs) return;
-    let maxBitrate = currentQuality === 'low-latency' ? 2_500_000 : (currentQuality === '720p' ? 5_500_000 : 8_000_000);
-    let minBitrate = currentQuality === 'low-latency' ? 600_000 : 1_200_000;
-    if (currentOptions && currentOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 8_000_000);
+    let maxBitrate = currentQuality === 'low-latency' ? 3_500_000 : (currentQuality === '720p' ? 8_000_000 : 12_000_000);
+    let minBitrate = currentQuality === 'low-latency' ? 800_000 : (currentQuality === '720p' ? 1_800_000 : 2_500_000);
+    if (currentOptions && currentOptions.highQualityColor) maxBitrate = Math.max(maxBitrate, 12_000_000);
     try {
+        if (vs.track) vs.track.contentHint = currentQuality === 'low-latency' ? 'motion' : 'detail';
         const p = vs.getParameters();
-        p.degradationPreference = 'balanced';
+        p.degradationPreference = currentQuality === 'low-latency' ? 'balanced' : 'maintain-resolution';
         if (!p.encodings || !p.encodings.length) p.encodings = [{}];
         p.encodings[0].scaleResolutionDownBy = 1.0;
-        p.encodings[0].minBitrate = Math.min(minBitrate, 600_000);
+        p.encodings[0].minBitrate = minBitrate;
         p.encodings[0].maxBitrate = maxBitrate;
-        p.encodings[0].maxFramerate = Math.max(activeFps, 45);
+        p.encodings[0].maxFramerate = Math.max(activeFps, 30);
         await vs.setParameters(p);
     } catch (_) {}
 }
@@ -249,6 +251,7 @@ async function handleControl(msg) {
     if (msg.type === 'keepalive') return;
     if (msg.type === 'cursor-visibility') {
         wantCursorHidden = !msg.visible;
+        if (msg.visible) ipcRenderer.send('svc-inject', { type: 'cursor-visibility', visible: true });
         await applySvcVideoSource();
         return;
     }
@@ -485,15 +488,17 @@ async function connectService() {
         } catch (_) {}
     }
 
-    setStatus(`Waking server ${cfg.serverUrl}...`);
-    await warmUpAndLoadTurn(cfg.serverUrl);
+    setStatus(`Connecting to ${cfg.serverUrl}...`);
+    // Connect immediately without blocking on /health or /api/turn so Fleet shows Online right after boot!
+    warmUpAndLoadTurn(cfg.serverUrl).catch(() => {});
 
     socket = io(cfg.serverUrl, {
         transports: ['polling', 'websocket'],
         timeout: 45000,
         reconnection: true,
         reconnectionAttempts: Infinity,
-        reconnectionDelay: 1500
+        reconnectionDelay: 500,
+        reconnectionDelayMax: 2500
     });
 
     socket.on('connect', async () => {

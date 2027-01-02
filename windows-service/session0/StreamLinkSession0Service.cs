@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -18,9 +19,11 @@ namespace StreamLinkSession0
     /// <summary>
     /// Runs permanently in Windows Session 0 (LocalSystem SCM Service).
     /// 1) Monitors WTSGetActiveConsoleSessionId() and keeps StreamLink Host & Background Service alive 24x7.
-    /// 2) Detects Windows UAC Secure Desktop ("Winlogon") and exposes a strictly allowlisted local NamedPipe
-    ///    (\\.\pipe\StreamLinkUacBridge) so the explicitly installed remote desktop service can capture
-    ///    the UAC prompt JPEG and inject Alt+Y (Allow) / Alt+N (Deny) ONLY while Winlogon is active.
+    /// 2) Spawns a persistent LocalSystem --input-helper inside the active console session on winsta0\default
+    ///    listening on \\.\pipe\StreamLinkInputBridge so mouse/keyboard/typing works at SYSTEM integrity
+    ///    inside Admin PowerShell, Admin CMD, Task Manager, Regedit, Installers, etc. with ZERO UIPI freeze!
+    /// 3) Detects UAC Secure Desktop (consent.exe) and exposes \\.\pipe\StreamLinkUacBridge so the remote
+    ///    admin can view the UAC prompt fullscreen and Allow (Alt+Y) / Deny (Alt+N) / click Yes or No.
     /// </summary>
     public class StreamLinkService : ServiceBase
     {
@@ -46,12 +49,6 @@ namespace StreamLinkSession0
             IntPtr tokenHandle, int tokenInformationClass,
             IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
 
-        [StructLayout(LayoutKind.Sequential)]
-        struct TOKEN_LINKED_TOKEN
-        {
-            public IntPtr LinkedToken;
-        }
-
         [DllImport("userenv.dll", SetLastError = true)]
         static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
 
@@ -71,15 +68,6 @@ namespace StreamLinkSession0
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern bool CloseDesktop(IntPtr hDesktop);
-
-        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, byte[] pvInfo, int nLength, out int lpnLengthNeeded);
-
         [DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
 
@@ -93,15 +81,61 @@ namespace StreamLinkSession0
         static extern bool SetCursorPos(int X, int Y);
 
         [DllImport("user32.dll")]
+        static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
         static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, int dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT { public int X; public int Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT
+        {
+            public int dx, dy;
+            public uint mouseData, dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KEYBDINPUT
+        {
+            public ushort wVk, wScan;
+            public uint dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT
+        {
+            public uint type;
+            public INPUTUNION U;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct TOKEN_LINKED_TOKEN { public IntPtr LinkedToken; }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct STARTUPINFO
         {
             public int cb;
-            public string lpReserved;
-            public string lpDesktop;
-            public string lpTitle;
+            public string lpReserved, lpDesktop, lpTitle;
             public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
             public short wShowWindow, cbReserved2;
             public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
@@ -126,21 +160,23 @@ namespace StreamLinkSession0
         const uint CREATE_NO_WINDOW = 0x08000000;
         const int STARTF_USESHOWWINDOW = 0x00000001;
         const short SW_HIDE = 0;
-        const int UOI_NAME = 2;
-        const uint DESKTOP_READOBJECTS = 0x0001;
         const uint TOKEN_ALL_ACCESS = 0xF01FF;
-        const string PIPE_NAME = "StreamLinkUacBridge";
+
+        const string UAC_PIPE_NAME = "StreamLinkUacBridge";
+        const string INPUT_PIPE_NAME = "StreamLinkInputBridge";
         const string SERVICE_DATA_DIR = @"C:\ProgramData\StreamLink\Service";
         const string UAC_FRAME_PATH = @"C:\ProgramData\StreamLink\Service\uac-frame.jpg";
         const string UAC_STATE_PATH = @"C:\ProgramData\StreamLink\Service\uac-state.json";
 
         private Thread _worker;
-        private Thread _pipeThread;
+        private Thread _uacPipeThread;
         private volatile bool _running;
         private readonly string _baseDir;
         private readonly string _logPath;
         private readonly string _selfExe;
         private string _lastDesktop = "";
+        private int _inputHelperPid = 0;
+        private uint _inputHelperSid = 0xFFFFFFFF;
 
         public StreamLinkService()
         {
@@ -169,15 +205,25 @@ namespace StreamLinkSession0
             Log("StreamLink Session 0 Service started (SessionId=" + Process.GetCurrentProcess().SessionId + ")");
             _worker = new Thread(WatchLoop) { IsBackground = true };
             _worker.Start();
-            _pipeThread = new Thread(PipeServerLoop) { IsBackground = true };
-            _pipeThread.Start();
+            _uacPipeThread = new Thread(UacPipeServerLoop) { IsBackground = true };
+            _uacPipeThread.Start();
         }
 
         protected override void OnStop()
         {
             _running = false;
             Log("StreamLink Session 0 Service stopping");
-            try { if (_worker != null) _worker.Join(1500); } catch { }
+            StopInputHelper();
+            try { if (_worker != null) _worker.Join(1200); } catch { }
+        }
+
+        private static PipeSecurity BuildPipeSecurity()
+        {
+            var ps = new PipeSecurity();
+            ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+            ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+            ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            return ps;
         }
 
         private bool IsUacActiveInSession(uint sessionId)
@@ -185,25 +231,15 @@ namespace StreamLinkSession0
             if (sessionId == 0xFFFFFFFF) return false;
             try
             {
-                // In Windows Session 0, OpenInputDesktop() checks Session 0's own window station, NOT winsta0!
-                // Detecting consent.exe inside the active console session works 100% reliably from Session 0.
                 foreach (var p in Process.GetProcessesByName("consent"))
                 {
-                    try
-                    {
-                        if (p.SessionId == (int)sessionId) return true;
-                    }
+                    try { if (p.SessionId == (int)sessionId) return true; }
                     catch { }
                     finally { p.Dispose(); }
                 }
             }
             catch { }
             return false;
-        }
-
-        private string GetEffectiveDesktopLabel(uint sessionId)
-        {
-            return IsUacActiveInSession(sessionId) ? "Winlogon" : "Default";
         }
 
         private void WriteUacState(bool uacActive, string desktopName)
@@ -213,14 +249,16 @@ namespace StreamLinkSession0
                 string json = "{\"active\":" + (uacActive ? "true" : "false")
                     + ",\"desktop\":\"" + (desktopName ?? "").Replace("\"", "") + "\""
                     + ",\"bridgeAvailable\":true"
+                    + ",\"inputBridge\":true"
                     + ",\"ts\":" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "}";
                 File.WriteAllText(UAC_STATE_PATH, json);
             }
             catch { }
         }
 
-        private bool RunSystemHelperOnDesktop(uint sessionId, string desktopPath, string helperArgs, uint waitMs)
+        private bool RunSystemHelperOnDesktop(uint sessionId, string desktopPath, string helperArgs, uint waitMs, out int spawnedPid)
         {
+            spawnedPid = 0;
             IntPtr selfToken = IntPtr.Zero;
             IntPtr primaryToken = IntPtr.Zero;
             try
@@ -249,10 +287,9 @@ namespace StreamLinkSession0
 
                 PROCESS_INFORMATION pi;
                 string cmdLine = "\"" + _selfExe + "\" " + helperArgs;
-                uint flags = CREATE_NO_WINDOW;
                 bool ok = CreateProcessAsUser(
                     primaryToken, _selfExe, cmdLine,
-                    IntPtr.Zero, IntPtr.Zero, false, flags,
+                    IntPtr.Zero, IntPtr.Zero, false, CREATE_NO_WINDOW,
                     IntPtr.Zero, _baseDir, ref si, out pi);
 
                 if (!ok)
@@ -260,7 +297,8 @@ namespace StreamLinkSession0
                     Log("Helper spawn failed on " + desktopPath + " err=" + Marshal.GetLastWin32Error() + " args=" + helperArgs);
                     return false;
                 }
-                WaitForSingleObject(pi.hProcess, waitMs);
+                spawnedPid = pi.dwProcessId;
+                if (waitMs > 0) WaitForSingleObject(pi.hProcess, waitMs);
                 CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
                 return true;
@@ -279,33 +317,62 @@ namespace StreamLinkSession0
 
         private bool RunSystemHelperOnWinlogon(uint sessionId, string helperArgs, uint waitMs)
         {
-            // Try Winlogon Secure Desktop first; if capture/action fails (e.g. PromptOnSecureDesktop=0), also try Default desktop.
-            bool ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Winlogon", helperArgs, waitMs);
-            if (!ok) ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Default", helperArgs, waitMs);
+            int pid;
+            bool ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Winlogon", helperArgs, waitMs, out pid);
+            if (!ok) ok = RunSystemHelperOnDesktop(sessionId, @"winsta0\Default", helperArgs, waitMs, out pid);
             return ok;
         }
 
-        private void PipeServerLoop()
+        private void StopInputHelper()
+        {
+            if (_inputHelperPid > 0)
+            {
+                try
+                {
+                    var p = Process.GetProcessById(_inputHelperPid);
+                    if (!p.HasExited) p.Kill();
+                }
+                catch { }
+                _inputHelperPid = 0;
+                _inputHelperSid = 0xFFFFFFFF;
+            }
+        }
+
+        private void EnsureInputHelper(uint activeSid)
+        {
+            if (activeSid == 0xFFFFFFFF) return;
+            bool alive = false;
+            if (_inputHelperPid > 0 && _inputHelperSid == activeSid)
+            {
+                try
+                {
+                    var p = Process.GetProcessById(_inputHelperPid);
+                    alive = !p.HasExited;
+                }
+                catch { alive = false; }
+            }
+            if (alive) return;
+
+            StopInputHelper();
+            int pid;
+            if (RunSystemHelperOnDesktop(activeSid, @"winsta0\default", "--input-helper", 0, out pid) && pid > 0)
+            {
+                _inputHelperPid = pid;
+                _inputHelperSid = activeSid;
+                Log("Started SYSTEM input helper PID=" + pid + " in Session " + activeSid);
+            }
+        }
+
+        private void UacPipeServerLoop()
         {
             while (_running)
             {
                 NamedPipeServerStream server = null;
                 try
                 {
-                    var ps = new PipeSecurity();
-                    ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-                    ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-                    ps.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
-
                     server = new NamedPipeServerStream(
-                        PIPE_NAME,
-                        PipeDirection.InOut,
-                        4,
-                        PipeTransmissionMode.Byte,
-                        PipeOptions.None,
-                        1024,
-                        1024,
-                        ps);
+                        UAC_PIPE_NAME, PipeDirection.InOut, 4,
+                        PipeTransmissionMode.Byte, PipeOptions.None, 1024, 1024, BuildPipeSecurity());
 
                     server.WaitForConnection();
                     using (var sr = new StreamReader(server, Encoding.UTF8, false, 1024, true))
@@ -330,7 +397,8 @@ namespace StreamLinkSession0
                             bool ok = RunSystemHelperOnWinlogon(sid, "--uac-helper capture", 4500);
                             if (!ok || !File.Exists(UAC_FRAME_PATH))
                             {
-                                ok = RunSystemHelperOnDesktop(sid, @"winsta0\Default", "--uac-helper capture", 4500);
+                                int dpid;
+                                ok = RunSystemHelperOnDesktop(sid, @"winsta0\Default", "--uac-helper capture", 4500, out dpid);
                             }
                             sw.WriteLine(ok && File.Exists(UAC_FRAME_PATH) ? "OK|" + UAC_FRAME_PATH : "ERR|CAPTURE_FAILED");
                         }
@@ -351,36 +419,27 @@ namespace StreamLinkSession0
                             string[] seg = cmd.Split('|');
                             double px, py;
                             if (seg.Length == 3 &&
-                                double.TryParse(seg[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out px) &&
-                                double.TryParse(seg[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out py))
+                                double.TryParse(seg[1], NumberStyles.Float, CultureInfo.InvariantCulture, out px) &&
+                                double.TryParse(seg[2], NumberStyles.Float, CultureInfo.InvariantCulture, out py))
                             {
-                                string args = string.Format(System.Globalization.CultureInfo.InvariantCulture, "--uac-helper click {0:F4} {1:F4}", px, py);
+                                string args = string.Format(CultureInfo.InvariantCulture, "--uac-helper click {0:F4} {1:F4}", px, py);
                                 bool ok = RunSystemHelperOnWinlogon(sid, args, 3000);
                                 sw.WriteLine(ok ? "OK|CLICK_SENT" : "ERR|CLICK_FAILED");
                             }
-                            else
-                            {
-                                sw.WriteLine("ERR|BAD_CLICK");
-                            }
+                            else sw.WriteLine("ERR|BAD_CLICK");
                         }
-                        else
-                        {
-                            sw.WriteLine("ERR|UNKNOWN_CMD");
-                        }
+                        else sw.WriteLine("ERR|UNKNOWN_CMD");
                         sw.Flush();
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (_running) Log("PipeServer error: " + ex.Message);
-                    Thread.Sleep(250);
+                    if (_running) Log("UacPipeServer error: " + ex.Message);
+                    Thread.Sleep(200);
                 }
                 finally
                 {
-                    if (server != null)
-                    {
-                        try { server.Dispose(); } catch { }
-                    }
+                    if (server != null) { try { server.Dispose(); } catch { } }
                 }
             }
         }
@@ -411,22 +470,6 @@ namespace StreamLinkSession0
                             ExePath = parts[1].Trim(),
                             Args = parts.Length >= 3 ? parts[2].Trim() : ""
                         });
-                    }
-                }
-            }
-            if (list.Count == 0)
-            {
-                string[] fallbackPaths = new[]
-                {
-                    @"C:\ProgramData\StreamLink\Service\StreamLink Background Service.exe",
-                    @"C:\Program Files\StreamLink Background Service\StreamLink Background Service.exe"
-                };
-                foreach (string p in fallbackPaths)
-                {
-                    if (File.Exists(p))
-                    {
-                        list.Add(new TargetSpec { ProcessName = "StreamLink Background Service", ExePath = p, Args = "--service" });
-                        break;
                     }
                 }
             }
@@ -479,32 +522,19 @@ namespace StreamLinkSession0
                                 return primaryToken;
                             }
                         }
-                        else
-                        {
-                            Log("GetTokenInformation(TokenLinkedToken) failed err=" + Marshal.GetLastWin32Error());
-                        }
                     }
-                    else if (elevType == 2) // TokenElevationTypeFull
-                    {
-                        isElevated = true;
-                    }
+                    else if (elevType == 2) isElevated = true;
                 }
             }
-            catch (Exception ex)
-            {
-                Log("GetElevatedPrimaryToken error: " + ex.Message);
-            }
+            catch (Exception ex) { Log("GetElevatedPrimaryToken error: " + ex.Message); }
             finally
             {
                 Marshal.FreeHGlobal(elevBuf);
                 Marshal.FreeHGlobal(linkedBuf);
                 if (linkedHandle != IntPtr.Zero) CloseHandle(linkedHandle);
             }
-
             if (DuplicateTokenEx(userToken, MAXIMUM_ALLOWED, IntPtr.Zero, SecurityIdentification, TokenPrimary, out primaryToken))
-            {
                 return primaryToken;
-            }
             return IntPtr.Zero;
         }
 
@@ -515,18 +545,10 @@ namespace StreamLinkSession0
             IntPtr envBlock = IntPtr.Zero;
             try
             {
-                if (!WTSQueryUserToken(sessionId, out userToken))
-                {
-                    Log("WTSQueryUserToken failed err=" + Marshal.GetLastWin32Error());
-                    return;
-                }
+                if (!WTSQueryUserToken(sessionId, out userToken)) return;
                 bool isElevated;
                 primaryToken = GetElevatedPrimaryTokenIfAvailable(userToken, out isElevated);
-                if (primaryToken == IntPtr.Zero)
-                {
-                    Log("DuplicateTokenEx failed err=" + Marshal.GetLastWin32Error());
-                    return;
-                }
+                if (primaryToken == IntPtr.Zero) return;
                 CreateEnvironmentBlock(out envBlock, primaryToken, false);
 
                 STARTUPINFO si = new STARTUPINFO();
@@ -536,16 +558,11 @@ namespace StreamLinkSession0
                 si.wShowWindow = SW_HIDE;
 
                 PROCESS_INFORMATION pi;
-                string cmdLine = string.IsNullOrEmpty(args)
-                    ? ("\"" + exePath + "\"")
-                    : ("\"" + exePath + "\" " + args);
-
-                uint flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+                string cmdLine = string.IsNullOrEmpty(args) ? ("\"" + exePath + "\"") : ("\"" + exePath + "\" " + args);
                 bool ok = CreateProcessAsUser(
                     primaryToken, exePath, cmdLine,
-                    IntPtr.Zero, IntPtr.Zero, false, flags,
-                    envBlock, Path.GetDirectoryName(exePath),
-                    ref si, out pi);
+                    IntPtr.Zero, IntPtr.Zero, false, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                    envBlock, Path.GetDirectoryName(exePath), ref si, out pi);
 
                 if (ok)
                 {
@@ -558,10 +575,7 @@ namespace StreamLinkSession0
                     Log("CreateProcessAsUser failed err=" + Marshal.GetLastWin32Error() + " cmd=" + cmdLine);
                 }
             }
-            catch (Exception ex)
-            {
-                Log("LaunchInSession error: " + ex.Message);
-            }
+            catch (Exception ex) { Log("LaunchInSession error: " + ex.Message); }
             finally
             {
                 if (envBlock != IntPtr.Zero) DestroyEnvironmentBlock(envBlock);
@@ -587,9 +601,13 @@ namespace StreamLinkSession0
                         WriteUacState(uacActive, desk);
                     }
 
-                    if (tick % 10 == 0)
+                    if (activeSid != 0xFFFFFFFF)
                     {
-                        if (activeSid != 0xFFFFFFFF)
+                        // Keep persistent SYSTEM input helper alive inside active session (works for ALL Admin windows!)
+                        if (tick % 4 == 0) EnsureInputHelper(activeSid);
+
+                        // Fast boot launch check (every 2s)
+                        if (tick % 4 == 0)
                         {
                             var targets = LoadTargets();
                             foreach (var t in targets)
@@ -602,13 +620,240 @@ namespace StreamLinkSession0
                         }
                     }
                 }
-                catch (Exception ex)
-                {
-                    Log("WatchLoop error: " + ex.Message);
-                }
+                catch (Exception ex) { Log("WatchLoop error: " + ex.Message); }
 
                 tick++;
                 for (int i = 0; i < 5 && _running; i++) Thread.Sleep(100);
+            }
+        }
+
+        // ---- Persistent SYSTEM-integrity Input Helper (runs inside active console session winsta0\default) ----
+        static int _hDispX = 0, _hDispY = 0, _hDispW = 0, _hDispH = 0;
+        static readonly CultureInfo _inv = CultureInfo.InvariantCulture;
+
+        static void SendMoveAbs(int x, int y)
+        {
+            SetCursorPos(x, y);
+            int vx = GetSystemMetrics(76);
+            int vy = GetSystemMetrics(77);
+            int vw = Math.Max(1, GetSystemMetrics(78));
+            int vh = Math.Max(1, GetSystemMetrics(79));
+            int normX = (int)Math.Round(((double)(x - vx) * 65535.0) / Math.Max(1, vw - 1));
+            int normY = (int)Math.Round(((double)(y - vy) * 65535.0) / Math.Max(1, vh - 1));
+            INPUT[] inputs = new INPUT[1];
+            inputs[0].type = 0;
+            inputs[0].U.mi.dx = Math.Max(0, Math.Min(65535, normX));
+            inputs[0].U.mi.dy = Math.Max(0, Math.Min(65535, normY));
+            inputs[0].U.mi.dwFlags = 0x0001 | 0x8000 | 0x4000; // MOVE | ABSOLUTE | VIRTUALDESK
+            SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        static void SendMouseBtn(uint flag)
+        {
+            INPUT[] inputs = new INPUT[1];
+            inputs[0].type = 0;
+            inputs[0].U.mi.dwFlags = flag;
+            if (SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT))) == 0)
+                mouse_event(flag, 0, 0, 0, 0);
+        }
+
+        static void SendKeyVk(ushort vk, bool up, bool ext)
+        {
+            ushort scan = (ushort)MapVirtualKey(vk, 0);
+            INPUT[] inputs = new INPUT[1];
+            inputs[0].type = 1;
+            inputs[0].U.ki.wVk = vk;
+            inputs[0].U.ki.wScan = scan;
+            inputs[0].U.ki.dwFlags = (up ? 0x0002u : 0x0000u) | (ext ? 0x0001u : 0x0000u);
+            if (SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT))) == 0)
+                keybd_event((byte)vk, (byte)scan, inputs[0].U.ki.dwFlags, UIntPtr.Zero);
+        }
+
+        static void SendUnicode(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return;
+            foreach (char c in s)
+            {
+                if (c == '\r') continue;
+                if (c == '\n') { SendKeyVk(0x0D, false, false); SendKeyVk(0x0D, true, false); continue; }
+                INPUT[] inputs = new INPUT[2];
+                inputs[0].type = 1; inputs[0].U.ki.wScan = (ushort)c; inputs[0].U.ki.dwFlags = 0x0004;
+                inputs[1].type = 1; inputs[1].U.ki.wScan = (ushort)c; inputs[1].U.ki.dwFlags = 0x0006;
+                SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+            }
+        }
+
+        static void WakeCursor()
+        {
+            SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0); // SPI_SETCURSORS
+            INPUT[] inputs = new INPUT[1];
+            inputs[0].type = 0;
+            inputs[0].U.mi.dwFlags = 0x0001; // relative move (0,0) wakes Windows cursor overlay
+            SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        static void HandleInputLine(string line, StreamWriter reply)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            string[] parts = line.Split(';');
+            string cmd = parts[0];
+
+            if (cmd == "ping") { reply.WriteLine("PONG"); reply.Flush(); return; }
+            if (cmd == "bounds")
+            {
+                if (parts.Length >= 5 && parts[3] != "" && parts[4] != "")
+                {
+                    int.TryParse(parts[1], out _hDispX);
+                    int.TryParse(parts[2], out _hDispY);
+                    int.TryParse(parts[3], out _hDispW);
+                    int.TryParse(parts[4], out _hDispH);
+                }
+                else { _hDispX = _hDispY = _hDispW = _hDispH = 0; }
+                return;
+            }
+            if (cmd == "showcursor") { WakeCursor(); return; }
+            if (cmd == "getpos")
+            {
+                POINT pt;
+                if (GetCursorPos(out pt))
+                {
+                    int w = _hDispW > 0 ? _hDispW : Math.Max(1, GetSystemMetrics(0));
+                    int h = _hDispH > 0 ? _hDispH : Math.Max(1, GetSystemMetrics(1));
+                    double px = Math.Max(0.0, Math.Min(1.0, (pt.X - _hDispX) / (double)Math.Max(1, w - 1)));
+                    double py = Math.Max(0.0, Math.Min(1.0, (pt.Y - _hDispY) / (double)Math.Max(1, h - 1)));
+                    reply.WriteLine("POS;" + px.ToString("F4", _inv) + ";" + py.ToString("F4", _inv));
+                    reply.Flush();
+                }
+                return;
+            }
+            if (cmd == "txt" && parts.Length >= 2)
+            {
+                try
+                {
+                    string text = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                    SendUnicode(text);
+                }
+                catch { }
+                return;
+            }
+            if (cmd == "kd" && parts.Length >= 2)
+            {
+                int vk;
+                if (int.TryParse(parts[1], out vk)) SendKeyVk((ushort)vk, false, parts.Length > 2 && parts[2] == "1");
+                return;
+            }
+            if (cmd == "ku" && parts.Length >= 2)
+            {
+                int vk;
+                if (int.TryParse(parts[1], out vk)) SendKeyVk((ushort)vk, true, parts.Length > 2 && parts[2] == "1");
+                return;
+            }
+            if (cmd == "scroll" && parts.Length >= 2)
+            {
+                int amt;
+                if (int.TryParse(parts[1], out amt) && amt != 0) mouse_event(0x0800, 0, 0, amt, 0);
+                if (parts.Length > 2 && int.TryParse(parts[2], out amt) && amt != 0) mouse_event(0x01000, 0, 0, amt, 0);
+                return;
+            }
+            if (cmd == "rel" && parts.Length >= 3)
+            {
+                int dx, dy;
+                int.TryParse(parts[1], out dx);
+                int.TryParse(parts[2], out dy);
+                bool raw = parts.Length > 3 && parts[3] == "1";
+                if (raw) mouse_event(0x0001, (uint)dx, (uint)dy, 0, 0);
+                else
+                {
+                    POINT pt;
+                    if (GetCursorPos(out pt))
+                    {
+                        int w = _hDispW > 0 ? _hDispW : GetSystemMetrics(0);
+                        int h = _hDispH > 0 ? _hDispH : GetSystemMetrics(1);
+                        int nx = Math.Max(_hDispX, Math.Min(_hDispX + w - 1, pt.X + dx));
+                        int ny = Math.Max(_hDispY, Math.Min(_hDispY + h - 1, pt.Y + dy));
+                        SendMoveAbs(nx, ny);
+                    }
+                }
+                return;
+            }
+            if (parts.Length >= 3 && parts[1] != "" && parts[2] != "")
+            {
+                double fx, fy;
+                if (double.TryParse(parts[1], NumberStyles.Float, _inv, out fx) &&
+                    double.TryParse(parts[2], NumberStyles.Float, _inv, out fy))
+                {
+                    int w = _hDispW > 0 ? _hDispW : Math.Max(1, GetSystemMetrics(0));
+                    int h = _hDispH > 0 ? _hDispH : Math.Max(1, GetSystemMetrics(1));
+                    fx = Math.Max(0.0, Math.Min(1.0, fx));
+                    fy = Math.Max(0.0, Math.Min(1.0, fy));
+                    int tx = _hDispX + (int)Math.Round(Math.Max(0, w - 1) * fx);
+                    int ty = _hDispY + (int)Math.Round(Math.Max(0, h - 1) * fy);
+                    SendMoveAbs(tx, ty);
+                }
+            }
+
+            string btn = parts.Length > 3 ? parts[3] : "left";
+            if (cmd == "click")
+            {
+                uint dn = btn == "right" ? 0x0008u : (btn == "middle" ? 0x0020u : 0x0002u);
+                uint up = btn == "right" ? 0x0010u : (btn == "middle" ? 0x0040u : 0x0004u);
+                SendMouseBtn(dn); Thread.Sleep(15); SendMouseBtn(up);
+            }
+            else if (cmd == "dblclick")
+            {
+                SendMouseBtn(0x0002); Thread.Sleep(12); SendMouseBtn(0x0004);
+                Thread.Sleep(35);
+                SendMouseBtn(0x0002); Thread.Sleep(12); SendMouseBtn(0x0004);
+            }
+            else if (cmd == "down")
+            {
+                uint dn = btn == "right" ? 0x0008u : (btn == "middle" ? 0x0020u : 0x0002u);
+                SendMouseBtn(dn);
+            }
+            else if (cmd == "up")
+            {
+                uint up = btn == "right" ? 0x0010u : (btn == "middle" ? 0x0040u : 0x0004u);
+                SendMouseBtn(up);
+            }
+        }
+
+        static void RunInputHelperServer()
+        {
+            SetProcessDPIAware();
+            while (true)
+            {
+                NamedPipeServerStream server = null;
+                try
+                {
+                    server = new NamedPipeServerStream(
+                        INPUT_PIPE_NAME, PipeDirection.InOut, 4,
+                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 16384, 4096, BuildPipeSecurity());
+                    server.WaitForConnection();
+                    var clientPipe = server;
+                    server = null;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            using (clientPipe)
+                            using (var sr = new StreamReader(clientPipe, Encoding.UTF8, false, 4096, true))
+                            using (var sw = new StreamWriter(clientPipe, Encoding.UTF8, 1024, true))
+                            {
+                                string line;
+                                while ((line = sr.ReadLine()) != null)
+                                {
+                                    HandleInputLine(line, sw);
+                                }
+                            }
+                        }
+                        catch { }
+                    });
+                }
+                catch
+                {
+                    if (server != null) { try { server.Dispose(); } catch { } }
+                    Thread.Sleep(150);
+                }
             }
         }
 
@@ -636,7 +881,7 @@ namespace StreamLinkSession0
                 {
                     g.CopyFromScreen(b.X, b.Y, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
                 }
-                int outW = Math.Min(960, b.Width);
+                int outW = Math.Min(1280, b.Width);
                 int outH = (int)Math.Round((double)b.Height * outW / Math.Max(1, b.Width));
                 using (var resized = new Bitmap(bmp, new Size(outW, outH)))
                 {
@@ -646,7 +891,7 @@ namespace StreamLinkSession0
                     if (jpg != null)
                     {
                         var ep = new EncoderParameters(1);
-                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 55L);
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 68L);
                         string tmp = UAC_FRAME_PATH + ".tmp";
                         resized.Save(tmp, jpg, ep);
                         if (File.Exists(UAC_FRAME_PATH)) File.Delete(UAC_FRAME_PATH);
@@ -671,19 +916,24 @@ namespace StreamLinkSession0
 
         static void Main(string[] args)
         {
+            if (args != null && args.Length >= 1 && args[0] == "--input-helper")
+            {
+                RunInputHelperServer();
+                return;
+            }
             if (args != null && args.Length >= 2 && args[0] == "--uac-helper")
             {
                 try
                 {
                     string act = args[1].ToLowerInvariant();
                     if (act == "capture") RunHelperCapture();
-                    else if (act == "yes") RunHelperKey(0x59); // VK_Y
-                    else if (act == "no") RunHelperKey(0x4E);  // VK_N
+                    else if (act == "yes") RunHelperKey(0x59);
+                    else if (act == "no") RunHelperKey(0x4E);
                     else if (act == "click" && args.Length >= 4)
                     {
                         double px, py;
-                        if (double.TryParse(args[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out px) &&
-                            double.TryParse(args[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out py))
+                        if (double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out px) &&
+                            double.TryParse(args[3], NumberStyles.Float, CultureInfo.InvariantCulture, out py))
                         {
                             RunHelperClick(px, py);
                         }

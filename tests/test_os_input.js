@@ -92,8 +92,8 @@ assert.strictEqual(writes.length - beforeRel, 8, 'release-modifiers must emit ke
 const grabBin = resolveGrabBinary(path.join(__dirname, '../host-app'));
 assert.ok(grabBin && grabBin.endsWith('nocursor-grab.exe'), 'nocursor-grab.exe must exist');
 const tuned = tuneSdpForScreenShare('v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=fmtp:96 level-asymmetry-allowed=1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fmtp:111 minptime=10\r\n');
-assert.ok(tuned.includes('level-asymmetry-allowed=1;x-google-min-bitrate=1500;x-google-start-bitrate=4000;x-google-max-bitrate=8000'));
+assert.ok(tuned.includes('level-asymmetry-allowed=1;x-google-min-bitrate=2500;x-google-start-bitrate=5000;x-google-max-bitrate=12000'));
 assert.ok(!tuned.includes('minptime=10;x-google-min-bitrate'), 'Audio fmtp must not get video bitrate overrides');
 
 console.log('=== ALL HOST OS-INPUT UNIT TESTS PASSED ===');
-if (osInput.ps) osInput.ps.kill();
+osInput.destroy();
